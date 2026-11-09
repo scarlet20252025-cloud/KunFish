@@ -2677,26 +2677,14 @@ def main():
                 if path:
                     log("图片档位：%s → %d KB" % (_tier, os.path.getsize(path) // 1024))
                     break
-            # 本机只有缩略图（< 50KB）或干脆没缓存时，驱动界面点开图，逼微信把原图落盘
+            # 安全边界：不调用 download_image_original()。该方法会操作微信预览和系统“保存为”对话框，
+            # 桌面焦点异常时可能把按键发给资源管理器。只识别本地已有缓存；缺图时安全降级。
             try:
                 _sz0 = os.path.getsize(path) if path else 0
             except Exception:
                 _sz0 = 0
             if (not path) or (_sz0 and _sz0 < 50 * 1024):
-                log("图片本机档位偏小/缺失（%d KB），尝试驱动界面下载原图…" % (_sz0 // 1024))
-                try:
-                    _p2 = _get_media().download_image_original(
-                        user, int(lid), shard=shard,
-                        chat_name=display_name(user), timeout=25, min_bytes=1024)
-                    if _p2:
-                        _sz2 = os.path.getsize(_p2)
-                        if (not path) or (_sz2 > _sz0):
-                            path = _p2
-                            log("已拿到原图 %d KB" % (_sz2 // 1024))
-                        else:
-                            log("原图没比现有的大（%d KB），用现有的" % (_sz2 // 1024))
-                except Exception as _e:
-                    log("驱动下载原图失败：", repr(_e))
+                log("图片本机档位偏小/缺失（%d KB），跳过桌面原图下载，仅使用本地缓存" % (_sz0 // 1024))
             if not path:
                 log("图片取不到本地文件")
                 return ""
@@ -2907,7 +2895,7 @@ def main():
                         # 被引用的是图片：用本会话最近一条图片消息去识别
                         _quoted = "（一张图片）"
                         try:
-                            for _m2 in db.get_messages(username, limit=8):
+                            for _m2 in db.get_messages(username, limit=60):
                                 if (_m2.get("type") or "") == "图片":
                                     _d2 = describe_image(_m2)
                                     if _d2:
