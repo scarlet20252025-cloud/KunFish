@@ -26,6 +26,67 @@ function toBool(v) {
   return v === true || v === 1 || v === '1' || v === 'true' || v === 'yes';
 }
 
+const INBOUND_IMAGE_MAX_COUNT = 6;
+const INBOUND_IMAGE_MAX_BASE64 = 6 * 1024 * 1024;
+
+const IMAGE_DESC_MARK = '图里是：';
+const IMAGE_DESC_KEEP = 40;
+
+/**
+ * 收消息日志的折叠：图片转写（OCR）动辄几百上千字，全塞进日志会把日志刷爆，
+ * 也让人看不出这轮到底聊了什么。这里只保留「是什么 / 多少字」。
+ * 正文本身的处理不受影响，模型仍然拿到完整转写。
+ */
+function shrinkForLog(text) {
+  const s = String(text ?? '');
+  const at = s.indexOf(IMAGE_DESC_MARK);
+  if (at < 0) return s;
+  const head = s.slice(0, at + IMAGE_DESC_MARK.length);
+  const rest = s.slice(at + IMAGE_DESC_MARK.length);
+  const close = rest.lastIndexOf('）');
+  if (close < 0) return s;
+  const body = rest.slice(0, close);
+  const tail = rest.slice(close);
+  if (body.trim().length <= IMAGE_DESC_KEEP) return s;
+  return `${head}〔转写 ${body.trim().length} 字，日志已省略〕${tail}`;
+}
+const INBOUND_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+/**
+ * 把上游传来的图片规范成 [{mime, base64}]。
+ * 只接受 data URL 或 {mime, base64} 两种写法，非法/超大项直接丢弃，
+ * 避免桥接侧一次失误把几 MB 的脏数据带进模型上下文。
+ */
+function normalizeInboundImages(value) {
+  const list = Array.isArray(value) ? value : value ? [value] : [];
+  const out = [];
+  for (const item of list) {
+    if (out.length >= INBOUND_IMAGE_MAX_COUNT) break;
+    let mime = '';
+    let base64 = '';
+    if (typeof item === 'string') {
+      const m = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(item.trim());
+      if (!m) continue;
+      mime = m[1];
+      base64 = m[2];
+    } else if (item && typeof item === 'object') {
+      mime = String(item.mime || item.type || '').toLowerCase();
+      base64 = String(item.base64 || item.data || '');
+      if (!mime && /^data:/i.test(base64)) {
+        const m = /^data:(image\/[a-z0-9.+-]+);base64,/i.exec(base64);
+        if (m) mime = m[1];
+      }
+    }
+    base64 = base64.replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+    if (!base64 || base64.length > INBOUND_IMAGE_MAX_BASE64) continue;
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64.slice(0, 256))) continue;
+    if (mime === 'image/jpg') mime = 'image/jpeg';
+    if (!INBOUND_IMAGE_MIMES.has(mime)) continue;
+    out.push({ mime, base64 });
+  }
+  return out;
+}
+
 /** 从网关发来的任意 JSON 里提取统一消息 */
 function normalizeInbound(payload, platform) {
   const root = payload && typeof payload === 'object' ? payload : {};
@@ -57,6 +118,8 @@ function normalizeInbound(payload, platform) {
     mentionedNames: Array.isArray(mentions) ? mentions : [],
     msgId: String(firstDefined(body, ['msg_id', 'msgId', 'message_id', 'messageId', 'id']) ?? ''),
     chatTitle: String(firstDefined(body, ['chat_title', 'chatTitle', 'room_name', 'roomName', 'group_name', 'groupName', 'title']) ?? ''),
+    // 图片直传：桥接把原始图片一起带上来，主模型就能自己看，不再先转写成文字。
+    images: normalizeInboundImages(firstDefined(body, ['images', 'image_list', 'imageList', 'image'])),
     noReply,
   };
 }
@@ -100,6 +163,9 @@ function postJson(urlString, payload, headers = {}, timeoutMs = 10000) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const FRAGMENT_WINDOW_MS = 380;
+const FRAGMENT_MAX_WAIT_MS = 720;
+const FRAGMENT_MAX_COUNT = 8;
 
 class Gateway {
   constructor({ platform, options = {}, bot, logger }) {
@@ -115,6 +181,7 @@ class Gateway {
     this.bot = bot;
     this.logger = logger;
     this.stats = { received: 0, replied: 0, sent: 0, failed: 0, lastMessageAt: 0, lastError: '' };
+    this.fragmentBuffers = new Map();
     // 本地桥接的存活信息：桥接每 20 秒来一次心跳，网页据此显示「桥接在线 / 离线」
     this.bridge = {
       lastSeen: 0, lastSeenAt: 0, uia: null, rest: false, listener: null, ffmpeg: null, instanceId: '', heartbeatSeq: 0,
@@ -174,10 +241,83 @@ class Gateway {
     this.stats.received += 1;
     this.stats.lastMessageAt = Date.now();
     if (msg.noReply) return { ok: true, skipped: 'no_reply_flag' };
-    this.logger &&
-      this.logger.info(
-        `[${this.platform}] 收到 ${msg.chatType === 'group' ? '群' : '私聊'}消息 ${msg.senderName}：${String(msg.text).slice(0, 40)}`
-      );
+    if (this._shouldCoalesceFragment(msg)) return this._coalesceFragment(msg, { local });
+    return this._handleInboundNow(msg, { local });
+  }
+
+  _shouldCoalesceFragment(msg) {
+    if (this.platform !== 'wechat' || !msg || msg.noReply || msg.atMe || msg.replyToBot) return false;
+    if (msg.mentionedNames && msg.mentionedNames.length) return false;
+    const text = String(msg.text || '').trim();
+    if (!text || text.length > 3 || /[\s\r\n]/.test(text)) return false;
+    if (/^[\/@#!#]|[，。！？!?：:,.，、；;]/.test(text)) return false;
+    // 图片、文件、引用等通常会被桥接转成占位文本，不能和普通逐字消息拼接。
+    if (/^\[[^\]]{1,20}\]$/.test(text) || /^(图片|图像|文件|语音|视频|表情包)/.test(text)) return false;
+    return true;
+  }
+
+  _fragmentKey(msg) {
+    return [this.platform, msg.chatType, msg.chatId, msg.senderId].map((v) => String(v || '')).join('|');
+  }
+
+  _coalesceFragment(msg, { local }) {
+    const key = this._fragmentKey(msg);
+    let pending = this.fragmentBuffers.get(key);
+    if (!pending) {
+      pending = { key, local, firstAt: Date.now(), messages: [], waiters: [], timer: null };
+      this.fragmentBuffers.set(key, pending);
+    }
+    pending.messages.push(msg);
+    const promise = new Promise((resolve) => pending.waiters.push(resolve));
+    const flush = () => this._flushFragment(key).catch((err) => {
+      this.fragmentBuffers.delete(key);
+      for (const resolve of pending.waiters.splice(0)) resolve({ ok: false, action: 'ignore', reason: 'fragment_error', error: err.message });
+    });
+    if (pending.messages.length >= FRAGMENT_MAX_COUNT || Date.now() - pending.firstAt >= FRAGMENT_MAX_WAIT_MS) {
+      clearTimeout(pending.timer);
+      pending.timer = setTimeout(flush, 0);
+    } else {
+      clearTimeout(pending.timer);
+      pending.timer = setTimeout(flush, FRAGMENT_WINDOW_MS);
+    }
+    return promise;
+  }
+
+  async _flushFragment(key) {
+    const pending = this.fragmentBuffers.get(key);
+    if (!pending) return;
+    this.fragmentBuffers.delete(key);
+    clearTimeout(pending.timer);
+    const messages = pending.messages.slice();
+    const first = messages[0];
+    const last = messages[messages.length - 1];
+    const combined = {
+      ...first,
+      text: messages.map((item) => String(item.text || '')).join(''),
+      images: messages.flatMap((item) => item.images || []).slice(0, 6),
+      msgId: last.msgId || first.msgId,
+      coalescedMsgIds: messages.map((item) => item.msgId).filter(Boolean),
+      coalescedCount: messages.length,
+    };
+    if (messages.length > 1 && this.logger) {
+      this.logger.info(`[${this.platform}] 合并连续短消息 ${messages.length} 条：${combined.text}`);
+    }
+    let result;
+    try {
+      result = await this._handleInboundNow(combined, { local: pending.local });
+    } catch (err) {
+      result = { ok: false, action: 'ignore', reason: 'fragment_error', error: err.message };
+    }
+    const waiters = pending.waiters.splice(0);
+    // 只有第一条 webhook 得到回复；其余已合并消息必须明确跳过，避免桥接重复发送。
+    if (waiters.length) waiters[0](result);
+    for (const resolve of waiters.slice(1)) resolve({ ok: true, action: 'ignore', reason: 'coalesced_into_previous', coalescedCount: messages.length });
+  }
+
+  async _handleInboundNow(msg, { local = false } = {}) {
+    this.logger && this.logger.info(
+      `[${this.platform}] 收到 ${msg.chatType === 'group' ? '群' : '私聊'}消息 ${msg.senderName}：${shrinkForLog(msg.text)}`
+    );
     const result = await this.bot.handle(msg);
     if (result.action !== 'reply' || !result.reply) {
       return { ok: true, action: 'ignore', reason: result.reason || 'ignored' };
@@ -191,6 +331,8 @@ class Gateway {
       senderName: msg.senderName,
       local,
     });
+    // 控制台要能直接看到鲲鲲回了什么，而不是只有「已交给桥接」。
+    this.logger && this.logger.info(`[reply] 鲲鲲 → ${msg.senderName}：${result.reply}`);
     // 表情包（实验性）：总闸关着返回 null，桥接就看不到这个字段
     let sticker = null;
     try {
@@ -264,7 +406,7 @@ class Gateway {
       // 由桥接用 UIA 发出去的 —— 没配 outboundUrl 属于正常。以前这里一律打 WARN「只打印在控制台」，
       // 害得用户以为没发出去（实际发了，或者根本没开桥接）。
       if (local) {
-        this.logger && this.logger.info(`[${this.platform}] 回复已交给本地桥接发送（${lines.length} 条）`);
+      this.logger && this.logger.info(`[bridge] 回复已交给本地桥接发送（${lines.length} 条）`);
       } else {
         this.logger &&
           this.logger.warn(
@@ -352,4 +494,4 @@ function createGateways({ config, bot, logger }) {
   return gateways;
 }
 
-module.exports = { Gateway, createGateways, normalizeInbound, postJson, PLATFORMS };
+module.exports = { Gateway, createGateways, normalizeInbound, postJson, shrinkForLog, PLATFORMS };

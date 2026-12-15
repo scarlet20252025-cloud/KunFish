@@ -81,7 +81,8 @@ class StickerService {
     if (!chat || chat.length > 160 || /[\r\n\x00-\x1f]/.test(chat)) throw fail('请输入明确的目标会话名称');
     const file = stickers.choose(stickers.imagesFor(stickers.stickerDir(this.config, this.config.root), emotion), this.rng);
     if (!file) throw fail('这一类还没有图片（也没有「通用」图），先往这个分类里拖几张');
-    return this.add({ emotion, path: file }, chat);
+    const meta = stickers.emotionMeta(emotion);
+    return this.add({ emotion, path: file, meaning: stickers.fileMeaning(file, emotion), selectionReason: '控制台手动测试选择', aliases: meta.aliases, suitableFor: meta.suitableFor, avoidWhen: meta.avoidWhen }, chat);
   }
   pending() {
     this.requireEnabled();
@@ -111,23 +112,39 @@ class StickerService {
     }
     return { ...job };
   }
+  contextFor(key = '') {
+    this.requireEnabled();
+    const dir = stickers.stickerDir(this.config, this.config.root);
+    const library = Object.keys(stickers.EMOTIONS).map((emotion) => {
+      const meta = stickers.emotionMeta(emotion);
+      const files = stickers.categoryImages(dir, emotion);
+      return `${meta.label}(${emotion})：${files.length}张；含义=${meta.meaning}`;
+    });
+    const jobs = [...this.jobs.values()].filter((job) => !key || job.key === key).slice(-5).map((job) => {
+      const name = path.basename(job.path || '');
+      return `${name}→${job.status}${job.error ? `（${job.error}）` : ''}`;
+    });
+    return { library, recent: jobs, rule: '只有 confirmed 才能说已经发出；queued/reserved/sending 是处理中，unconfirmed/failed/cancelled 都不能说送达。' };
+  }
   status() {
     this.requireEnabled();
     const dir = stickers.stickerDir(this.config, this.config.root);
     const emotions = Object.keys(stickers.EMOTIONS).map((key) => {
-      const items = stickers.categoryImages(dir, key).map((file) => ({
-        name: path.basename(file), id: path.relative(dir, file).split(path.sep).join('/'),
-      }));
-      return { key, label: stickers.EMOTIONS[key], files: items.map((item) => item.name), items,
-        count: items.length, chance: stickers.chanceFor(this.config, key) };
+      const items = stickers.categoryImages(dir, key).map((file) => stickers.imageInfo(dir, key, file));
+      const meta = stickers.emotionMeta(key);
+      return { key, label: meta.label, meaning: meta.meaning, aliases: meta.aliases, suitableFor: meta.suitableFor, avoidWhen: meta.avoidWhen,
+        files: items.map((item) => item.name), items, count: items.length, chance: stickers.chanceFor(this.config, key) };
     });
     return { ok: true, enabled: true, generation: this.generation, dir, migration: this.migration,
       testChat: this.config.sticker?.testChat || '文件传输助手', emotions,
+      gallery: stickers.galleryCategories(dir).map((category) => ({ ...category,
+        items: stickers.listImages(path.join(dir, category.key), { root: dir, recursive: false })
+          .map((file) => ({ name: path.basename(file), id: path.relative(dir, file).split(path.sep).join('/') })) })),
       pending: [...this.jobs.values()].filter((j) => ACTIVE.has(j.status)).length,
       jobs: [...this.jobs.values()].filter((j) => ACTIVE.has(j.status))
         .concat([...this.jobs.values()].filter((j) => !ACTIVE.has(j.status)).slice(-20))
-        .map(({ id, status, error, chat, emotion, path: file }) =>
-        ({ id, status, error, chat, emotion, filename: path.basename(file) })) };
+        .map(({ id, status, error, chat, emotion, path: file, meaning, selectionReason, aliases, suitableFor, avoidWhen }) =>
+        ({ id, status, error, chat, emotion, filename: path.basename(file), meaning, selectionReason, aliases, suitableFor, avoidWhen })) };
   }
 }
 module.exports = { StickerService };

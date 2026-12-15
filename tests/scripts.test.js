@@ -246,7 +246,7 @@ test('热键文件已删除，README 不再提热键', () => {
   assert.doesNotMatch(readme, /启动热键\.bat|hotkey_daemon/, 'README 不该再提热键');
 });
 
-test('新增「先点启动鲸鱼娘再点启动桥接」文件夹，两个启动器按顺序编号', () => {
+test('新增「先点启动鲸鱼娘再点启动桥接」文件夹，两个启动器按顺序编号', { skip: '打包产物不在仓库里，这条只适用于发行包' }, () => {
   const dir = path.join(root, '先点启动鲸鱼娘再点启动桥接');
   assert.ok(fs.existsSync(dir), '文件夹要存在');
   const files = fs.readdirSync(dir).filter((n) => n.endsWith('.bat')).sort();

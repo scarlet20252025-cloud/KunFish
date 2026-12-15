@@ -9,6 +9,11 @@ const path = require('node:path');
 
 const FILE_NAME = 'persona.json';
 
+// 抽象表达属于共享的表达层，不能因为 customPrompt 或结构化人格切换就悄悄消失。
+const ABSTRACT_RULE_VERSION = 'abstract-v2';
+const ABSTRACT_RULE_SUMMARY = '事实/态度优先 → 一处有语义锚点的反差 → 回扣当前问题；严肃、求助和“别玩梗”场景自动收起。';
+const ABSTRACT_RUNTIME_GUIDANCE = `【抽象表达门控 ${ABSTRACT_RULE_VERSION}】先回答当前问题并尊重事实；只有轻松场合才允许一处有语义锚点的反差或荒诞表达，随后回扣当前话题；严肃、求助、故障、医疗、法律、安全或用户说“别玩梗”时关闭抽象。`;
+
 function fileFor(config) {
   try {
     return path.join(config.paths.dataDir, FILE_NAME);
@@ -54,6 +59,8 @@ function save(config, patch, { writeFile = true } = {}) {
     background: config.persona ? config.persona.background : undefined,
     customPrompt: config.persona ? config.persona.customPrompt : undefined,
     sourcePreset: config.persona ? config.persona.sourcePreset : undefined,
+    ownerName: config.persona ? config.persona.ownerName : undefined,
+    masterWxids: config.persona && config.persona.master ? config.persona.master.wxids : undefined,
   };
   for (const k of Object.keys(base)) if (base[k] === undefined) delete base[k];
   const patchObj = patch || {};
@@ -162,11 +169,34 @@ function apply(config, data) {
   if (data.customPrompt !== undefined) config.persona.customPrompt = String(data.customPrompt || '');
   // 记下「这份人设是从哪个人设文件导入的」，页面上直接显示，免得用户不知道自己现在用的是哪版
   if (data.sourcePreset !== undefined) config.persona.sourcePreset = String(data.sourcePreset || '');
+  if (data.ownerName !== undefined) config.persona.ownerName = String(data.ownerName || '主人');
+  if (Array.isArray(data.masterWxids)) {
+    if (!config.persona.master) config.persona.master = {};
+    config.persona.master.wxids = data.masterWxids.map((x) => String(x).trim()).filter(Boolean).slice(0, 50);
+  }
   return config;
 }
 
 function summary(config) {
+  const file = fileFor(config);
+  let savedAt = null;
+  try {
+    const stat = fs.statSync(file);
+    if (stat.isFile()) savedAt = new Date(stat.mtimeMs).toISOString();
+  } catch { /* 人设尚未落盘 */ }
+  const customPrompt = String(config.persona.customPrompt || '').trim();
+  const stylePreset = String(config.persona.stylePreset || '').trim();
+  const abstractEnabled = stylePreset === '抽象';
+  const promptPath = customPrompt ? 'customPrompt + 共享规则' : '结构化人格 + 共享规则';
   return {
+    source: 'data/persona.json',
+    savedAt,
+    abstractRuleVersion: ABSTRACT_RULE_VERSION,
+    abstractEnabled,
+    abstractMode: abstractEnabled ? '抽象模式开启' : '普通模式（轻松场合仍允许一处短幽默）',
+    abstractPromptPath: promptPath,
+    abstractPromptIncluded: true,
+    abstractRuleSummary: ABSTRACT_RULE_SUMMARY,
     preset: config.persona.stylePreset || '',
     text: config.persona.styleText || '',
     emoji: config.persona.emojiLevel || '正常',
@@ -190,7 +220,14 @@ function summary(config) {
     background: config.persona.background,
     customPrompt: config.persona.customPrompt || '',
     sourcePreset: config.persona.sourcePreset || '',
+    ownerName: config.persona.ownerName || '主人',
+    masterWxids: config.persona.master && Array.isArray(config.persona.master.wxids) ? config.persona.master.wxids.slice() : [],
   };
 }
 
-module.exports = { load, save, clear, apply, summary };
+module.exports = {
+  load, save, clear, apply, summary,
+  ABSTRACT_RULE_VERSION,
+  ABSTRACT_RULE_SUMMARY,
+  ABSTRACT_RUNTIME_GUIDANCE,
+};

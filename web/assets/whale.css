@@ -322,6 +322,8 @@ body.wg-chat .app { padding-left: 64px; }
 /* ---------- 响应式 ---------- */
 @media (max-width: 860px) {
   body.wg-page { padding-left: 0; }
+  body.wg-chat .wg-side { width: 100%; height: auto; inset: auto 0 0 0; flex-direction: row; padding: 6px; }
+  body.wg-chat .app { padding-left: 0; padding-bottom: 72px; }
   .wg-side { width: 100%; height: auto; inset: auto 0 0 0; flex-direction: row; padding: 6px; border-right: 0; border-top: 1px solid var(--wg-border-soft); }
   .wg-brand, .wg-nav-label, .wg-side-foot { display: none; }
   .wg-nav { flex-direction: row; gap: 4px; width: 100%; justify-content: space-around; }
@@ -338,6 +340,12 @@ body.wg-page main {
   max-width: 1180px !important;
   gap: 12px !important;
   padding: 4px 26px 56px !important;
+}
+@media (max-width: 860px) {
+  body.wg-page main { padding: 8px 14px 90px !important; }
+  body.wg-page header { padding: 14px 14px 10px !important; }
+  body.wg-page .debug-main { padding-left: 14px !important; padding-right: 14px !important; }
+  body.wg-page .runtime-grid { grid-template-columns: 1fr !important; }
 }
 body.wg-page header {
   padding: 14px 26px 10px !important;
@@ -532,3 +540,283 @@ body.wg-page .muted { color: var(--wg-muted) !important; font-size: 11.5px !impo
 body.wg-page .sess { border: 1px solid var(--wg-border-soft) !important; border-radius: 8px !important; padding: 10px 12px !important; margin-bottom: 8px !important; background: var(--wg-bg-elev) !important; }
 body.wg-page .sess .head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 
+/* =========================================================
+   2026 visual reset: black / sage / pixel display system
+   ========================================================= */
+@font-face {
+  font-family: "Geist Pixel Circle";
+  src: url('/fonts/GeistPixel-Circle.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  --reset-bg: #000000;
+  --reset-text: #ffffff;
+  --reset-muted: #8e8e8e;
+  --reset-surface: rgba(40, 40, 42, .72);
+  --reset-border: rgba(255, 255, 255, .16);
+  --reset-shadow: 0 4px 14px rgba(0, 0, 0, .16);
+  --reset-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+  --reset-display: "BubbledotICG-FinePos", "Geist Pixel Circle", monospace;
+}
+
+.bg-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; z-index: 0; opacity: .62; filter: saturate(.72) contrast(1.08) brightness(.58); }
+body.wg-chat { background: var(--reset-bg) !important; font-family: var(--reset-sans) !important; }
+body.wg-chat .ocean { display: block !important; position: fixed; inset: 0; z-index: 0; background: #000; overflow: hidden; }
+body.wg-chat .ocean::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; background: radial-gradient(100% 80% at 50% 42%, transparent 12%, rgba(0,0,0,.28) 72%, rgba(0,0,0,.72) 100%); }
+body.wg-chat .ocean .bubbles, body.wg-chat .ocean .vignette, body.wg-chat .ocean .rays { display: none !important; }
+body.wg-chat .app { max-width: 1080px; font-family: var(--reset-sans) !important; }
+body.wg-chat .topbar { background: rgba(40,40,42,.72) !important; border: 1px solid rgba(255,255,255,.22) !important; box-shadow: var(--reset-shadow) !important; backdrop-filter: blur(18px) saturate(.9) !important; animation: resetSlideDown .7s cubic-bezier(.22,1,.36,1) both; }
+body.wg-chat .who h1, body.wg-chat .who h1 small { font-family: var(--reset-display) !important; color: #fff !important; }
+body.wg-chat .who h1 { letter-spacing: -.035em; }
+body.wg-chat .who h1 small { opacity: .72; }
+body.wg-chat .icon-btn { border-radius: 999px !important; background: rgba(255,255,255,.08) !important; border-color: rgba(255,255,255,.12) !important; color: #c8c8c8 !important; font-family: var(--reset-sans) !important; }
+body.wg-chat .icon-btn:hover { background: #fff !important; color: #111 !important; transform: translateY(-1px); }
+body.wg-chat .chat { scrollbar-color: rgba(255,255,255,.28) transparent; }
+body.wg-chat .msg.bot .bubble { background: rgba(40,40,42,.78); border-color: rgba(255,255,255,.14); box-shadow: 0 12px 32px rgba(0,0,0,.22); }
+body.wg-chat .msg.user .bubble { background: #fff; color: #111; box-shadow: 0 12px 30px rgba(0,0,0,.22); }
+body.wg-chat .composer { background: rgba(40,40,42,.76); border-color: rgba(255,255,255,.2); box-shadow: 0 -8px 28px rgba(0,0,0,.28); }
+body.wg-chat .composer textarea { color: #fff; }
+body.wg-chat .send { background: #fff !important; color: #111 !important; }
+body.wg-page { font-family: var(--reset-sans) !important; background: #000 !important; }
+body.wg-page main, body.wg-page .agent-main { font-family: var(--reset-sans) !important; }
+body.wg-page h1, body.wg-page h2, body.wg-page h3 { letter-spacing: -.025em; }
+body.wg-page .card, body.wg-page .panel, body.wg-page section.card, body.wg-page .agent-card { background: linear-gradient(145deg, rgba(40,40,42,.76), rgba(17,17,19,.78)) !important; border-color: rgba(255,255,255,.14) !important; box-shadow: 0 18px 55px rgba(0,0,0,.2) !important; }
+@keyframes resetSlideDown { from { opacity: 0; transform: translateY(-18px); } to { opacity: 1; transform: none; } }
+/* 全页面视频背景：导航脚本注入，聊天首页已有 .bg-video 时自动跳过 */
+.wg-global-bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; background: #000; pointer-events: none; }
+.wg-global-video { width: 100%; height: 100%; object-fit: cover; opacity: .48; filter: saturate(.72) contrast(1.08) brightness(.54); }
+body.wg-page > main, body.wg-page > header, body.wg-page > .agent-main { position: relative; z-index: 1; }
+body.wg-page main, body.wg-page .agent-main { background: transparent !important; }
+@media (prefers-reduced-motion: reduce) { .wg-global-video { display: none; } }
+
+/* 调试台：四列只在足够宽时使用，字段必须允许换行，避免截图中的内容互相覆盖 */
+body.wg-page .debug-main { min-width: 0; }
+body.wg-page .runtime-grid { grid-template-columns: repeat(4, minmax(220px, 1fr)); align-items: stretch; }
+body.wg-page .runtime-card { min-width: 0; overflow: hidden; }
+body.wg-page .runtime-card table { table-layout: fixed; width: 100%; }
+body.wg-page .runtime-card td { min-width: 0; overflow-wrap: anywhere; word-break: break-word; line-height: 1.55; }
+body.wg-page .runtime-card td.k { width: 34%; white-space: normal; }
+body.wg-page .runtime-card td:not(.k) { width: 66%; }
+body.wg-page .debug-section table { table-layout: fixed; }
+body.wg-page .debug-section table td { overflow-wrap: anywhere; word-break: break-word; }
+@media (max-width: 1180px) { body.wg-page .runtime-grid { grid-template-columns: repeat(2, minmax(280px, 1fr)); } }
+
+
+/* ================================================================
+   Intelligence Designed To Evolve · KunFish 全站视觉重置
+   公共层覆盖旧页面局部样式，保留原有 DOM/API 和交互。
+================================================================ */
+:root {
+  --bg: #000;
+  --text: #fff;
+  --muted: #8e8e8e;
+  --nav-text: #2e2e2e;
+  --pill-dark: #28282a;
+  --sign-in-text: #c8c8c8;
+  --nav-shadow: 0 4px 14px rgba(0,0,0,.16);
+  --trust-bg: #28282a;
+  --trust-border: rgba(255,255,255,.4);
+  --trust-text: #c4c2c3;
+  --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-display: "BubbledotICG-FinePos", "Geist Pixel Circle", monospace;
+  --surface: rgba(14,16,19,.72);
+  --surface-strong: rgba(19,21,25,.88);
+  --border: rgba(255,255,255,.14);
+  --border-soft: rgba(255,255,255,.08);
+  --accent: #fff;
+  --accent-dim: #9b9b9b;
+}
+@font-face { font-family:"Geist Pixel Circle"; src:url("/fonts/GeistPixel-Circle.woff2") format("woff2"); font-weight:400; font-display:swap; }
+html { background:#000; }
+body.wg-page {
+  min-height:100vh !important; color:var(--text) !important; font-family:var(--font-sans) !important;
+  background:#000 !important; letter-spacing:-.01em;
+}
+body.wg-page::after { content:""; position:fixed; inset:0; z-index:0; pointer-events:none; background:linear-gradient(180deg,rgba(0,0,0,.22),rgba(0,0,0,.72)); }
+body.wg-page > * { position:relative; z-index:1; }
+body.wg-page h1, body.wg-page h2, body.wg-page h3 { font-family:var(--font-display) !important; font-weight:400 !important; letter-spacing:-.04em !important; color:#fff !important; }
+body.wg-page header:not(.debug-header):not(.agent-hero) {
+  height:64px !important; margin:clamp(16px,2.4vh,28px) auto 8px !important; width:min(1120px,calc(100% - 40px));
+  padding:8px 12px 8px 18px !important; display:flex !important; align-items:center !important; gap:10px !important;
+  border:1px solid var(--border) !important; border-radius:999px !important; background:rgba(18,18,20,.78) !important;
+  box-shadow:var(--nav-shadow) !important; backdrop-filter:blur(18px) !important;
+}
+body.wg-page header:not(.debug-header):not(.agent-hero) h1 { margin:0 !important; font-size:clamp(20px,2.6vw,28px) !important; white-space:nowrap; }
+body.wg-page header:not(.debug-header):not(.agent-hero) small { color:var(--muted) !important; font-size:11px !important; opacity:.85; }
+body.wg-page header:not(.debug-header):not(.agent-hero) a, body.wg-page header:not(.debug-header):not(.agent-hero) button {
+  color:#aaa !important; background:transparent !important; border:0 !important; border-radius:999px !important;
+  padding:10px 13px !important; text-decoration:none !important; white-space:nowrap; transition:.2s ease;
+}
+body.wg-page header:not(.debug-header):not(.agent-hero) a:hover, body.wg-page header:not(.debug-header):not(.agent-hero) button:hover { color:#111 !important; background:#fff !important; transform:translateY(-1px); }
+body.wg-page main:not(.debug-main) {
+  width:min(1120px,calc(100% - 40px)) !important; max-width:none !important; margin:0 auto !important;
+  padding:clamp(20px,4vh,48px) 0 80px !important; gap:16px !important;
+}
+body.wg-page .card, body.wg-page .panel, body.wg-page .section, body.wg-page .box {
+  background:var(--surface) !important; border:1px solid var(--border-soft) !important; border-radius:20px !important;
+  box-shadow:0 20px 70px rgba(0,0,0,.18) !important; backdrop-filter:blur(16px) !important;
+}
+body.wg-page .card { padding:20px !important; }
+body.wg-page .tabs { gap:8px !important; padding:4px !important; border-radius:999px !important; background:rgba(255,255,255,.06) !important; }
+body.wg-page .tabs button, body.wg-page .toolbar button, body.wg-page button {
+  font-family:var(--font-sans) !important; border-radius:999px !important; border:1px solid var(--border) !important;
+  background:rgba(255,255,255,.06) !important; color:#d0d0d0 !important; padding:9px 14px !important; transition:.2s ease;
+}
+body.wg-page .tabs button.on, body.wg-page button.primary { color:#111 !important; background:#fff !important; border-color:#fff !important; }
+body.wg-page button:hover { transform:translateY(-1px); border-color:rgba(255,255,255,.5) !important; }
+body.wg-page input, body.wg-page textarea, body.wg-page select {
+  color:#eee !important; background:rgba(0,0,0,.42) !important; border:1px solid var(--border) !important;
+  border-radius:12px !important; padding:10px 12px !important; outline:none !important; font:inherit !important;
+}
+body.wg-page input:focus, body.wg-page textarea:focus, body.wg-page select:focus { border-color:rgba(255,255,255,.65) !important; box-shadow:0 0 0 3px rgba(255,255,255,.08) !important; }
+body.wg-page label, body.wg-page .hint, body.wg-page .hint2, body.wg-page small, body.wg-page .meta { color:var(--muted) !important; }
+body.wg-page table { color:#ddd !important; border-color:var(--border-soft) !important; }
+body.wg-page th { color:#aaa !important; font-weight:500 !important; }
+body.wg-page td, body.wg-page th { border-color:var(--border-soft) !important; }
+/* debug workbench */
+body.wg-page .debug-header { width:min(1120px,calc(100% - 40px)) !important; margin:clamp(16px,2.4vh,28px) auto 0 !important; padding:10px 18px !important; border:1px solid var(--border) !important; border-radius:999px !important; background:rgba(18,18,20,.78) !important; box-shadow:var(--nav-shadow) !important; backdrop-filter:blur(18px) !important; }
+body.wg-page .debug-header h1 { font-size:clamp(20px,2.6vw,28px) !important; }
+body.wg-page .debug-main { width:min(1120px,calc(100% - 40px)) !important; max-width:none !important; margin:0 auto !important; padding:clamp(26px,5vh,64px) 0 80px !important; }
+body.wg-page .debug-hero { padding:0 4px 26px !important; }
+body.wg-page .debug-hero h2 { font-size:clamp(28px,5vw,58px) !important; line-height:1.05 !important; }
+body.wg-page .debug-hero p { color:#c5c5c5 !important; max-width:600px; }
+body.wg-page .runtime-card, body.wg-page .debug-section, body.wg-page .debug-details { background:var(--surface) !important; border:1px solid var(--border-soft) !important; border-radius:20px !important; backdrop-filter:blur(16px) !important; }
+body.wg-page .runtime-card h3, body.wg-page .section-heading h2 { color:#fff !important; }
+body.wg-page .runtime-card .k { color:#888 !important; }
+/* agent */
+body:has(.agent-main) .agent-main { width:min(1120px,calc(100% - 40px)) !important; padding-top:clamp(28px,6vh,80px) !important; }
+body:has(.agent-main) .agent-card { background:var(--surface) !important; border-color:var(--border-soft) !important; border-radius:24px !important; backdrop-filter:blur(16px) !important; }
+body:has(.agent-main) .agent-hero h1 { font-family:var(--font-display) !important; font-size:clamp(30px,5vw,64px) !important; letter-spacing:-.05em !important; }
+body:has(.agent-main) .agent-kicker, body:has(.agent-main) .agent-label { color:#999 !important; letter-spacing:.12em !important; }
+@media (max-width:720px) {
+  body.wg-page header:not(.debug-header):not(.agent-hero), body.wg-page .debug-header { width:calc(100% - 24px) !important; border-radius:24px !important; }
+  body.wg-page header:not(.debug-header):not(.agent-hero) small { display:none !important; }
+  body.wg-page main:not(.debug-main), body.wg-page .debug-main, body:has(.agent-main) .agent-main { width:calc(100% - 24px) !important; padding-top:28px !important; }
+  body.wg-page .debug-hero h2 { font-size:34px !important; }
+}
+
+
+/* ================================================================
+   现行布局层 · 2026-11-14 收敛（唯一真源）
+   导航 DOM 仅由 whale-nav.js 注入 .wg-sidebar；旧侧栏与顶部导航选择器
+   已无对应 DOM，全部移除。桌面规则只保留一套，移动端只保留一个
+   max-width:760px 断点。调试页间距、全局视频背景、图库网格均在此层内。
+   ================================================================ */
+
+/* --- 骨架：给左侧边栏留位，隐藏页面自带的旧页头 --- */
+body.wg-page, body.wg-chat { padding-left:244px !important; isolation:isolate; }
+body.wg-page > header:not(.debug-header):not(.agent-hero), body.wg-chat > header { display:none !important; }
+body.wg-page > header,
+body.wg-page > main,
+body.wg-page > .debug-header,
+body.wg-page > .debug-main,
+body.wg-page > .agent-main { top:0 !important; transform:none !important; }
+body.wg-page > main { display:block !important; height:auto !important; min-height:0 !important; margin-top:0 !important; padding-top:24px !important; }
+body.wg-page > main > .card,
+body.wg-page > main > section,
+body.wg-page > main > details { margin-top:0 !important; }
+body.wg-page .debug-header { margin-left:0 !important; margin-top:18px !important; }
+
+/* --- 全局视频层：固定在 viewport，永远位于业务内容下方 --- */
+body .wg-global-bg { position:fixed !important; inset:0 !important; width:100vw !important; height:100vh !important; z-index:-1 !important; }
+body .wg-global-video { display:block !important; position:absolute !important; inset:0 !important; width:100% !important; height:100% !important; }
+body.wg-page:has(#catPane) > main {
+  position:relative !important; top:0 !important; left:0 !important; transform:none !important; display:block !important;
+  width:min(1120px,calc(100% - 40px)) !important; height:auto !important; min-height:0 !important;
+  margin:0 auto !important; padding:18px 0 80px !important; overflow:visible !important;
+}
+body.wg-page:has(#catPane) > main > .card,
+body.wg-page:has(#catPane) #catPane,
+body.wg-page:has(#catPane) #imgPane,
+body.wg-page:has(#catPane) #importPane,
+body.wg-page:has(#catPane) .cat-grid,
+body.wg-page:has(#catPane) .img-grid { position:relative !important; visibility:visible !important; opacity:1 !important; }
+body.wg-page:has(#catPane) #catPane.active, body.wg-page:has(#catPane) #imgPane.active { display:block !important; }
+@media (max-width:720px) { body.wg-page:has(#catPane) > main { width:calc(100% - 24px) !important; padding-top:12px !important; } }
+body.wg-page .cat-grid { display:grid !important; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)) !important; }
+body.wg-page .img-grid { display:grid !important; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)) !important; }
+body.wg-page #catPane, body.wg-page #imgPane { margin-top:16px !important; }
+
+/* --- 唯一左侧边栏 --- */
+.wg-sidebar {
+  position:fixed !important; inset:18px auto 18px 18px !important; z-index:10000 !important;
+  width:208px !important; display:flex !important; flex-direction:column !important; padding:16px 10px !important;
+  border:1px solid rgba(255,255,255,.14) !important; border-radius:28px !important;
+  background:rgba(10,11,13,.86) !important; box-shadow:0 24px 80px rgba(0,0,0,.35) !important;
+  backdrop-filter:blur(24px) !important;
+}
+.wg-sidebar-brand { display:flex !important; align-items:center !important; gap:10px !important; padding:4px 9px 18px !important; color:#fff !important; text-decoration:none !important; border-bottom:1px solid rgba(255,255,255,.1) !important; }
+.wg-sidebar-brand strong { display:block !important; font-size:14px !important; font-weight:600 !important; }
+.wg-sidebar-brand small { display:block !important; margin-top:2px !important; color:#777 !important; font-size:10px !important; }
+.wg-sidebar-nav { display:flex !important; flex-direction:column !important; gap:4px !important; padding-top:16px !important; }
+.wg-sidebar-nav a { display:flex !important; align-items:center !important; gap:11px !important; min-height:39px !important; margin:0 !important; padding:0 12px !important; border:0 !important; border-radius:13px !important; color:#888 !important; text-decoration:none !important; font-size:12px !important; transition:.18s ease !important; }
+.wg-sidebar-nav a:hover { color:#fff !important; background:rgba(255,255,255,.08) !important; transform:none !important; }
+.wg-sidebar-nav a.on { color:#111 !important; background:#fff !important; font-weight:600 !important; }
+.wg-sidebar-nav .wg-nav-ico { width:18px !important; text-align:center !important; font-size:15px !important; }
+.wg-sidebar-foot { margin-top:auto !important; padding-top:12px !important; border-top:1px solid rgba(255,255,255,.1) !important; }
+.wg-sidebar-token { width:100% !important; justify-content:center !important; color:#aaa !important; background:rgba(255,255,255,.05) !important; border-color:rgba(255,255,255,.12) !important; }
+.wg-sidebar-avatar { display:block !important; width:40px !important; height:40px !important; flex:0 0 40px !important; object-fit:cover !important; border-radius:50% !important; border:1px solid rgba(255,255,255,.28) !important; background:#fff !important; }
+
+/* --- 聊天页：画布、气泡、头像、输入区各归其位 --- */
+body.wg-chat { width:100%; min-height:100dvh; overflow:hidden; }
+body.wg-chat > .app { display:flex !important; flex-direction:column !important; width:100% !important; max-width:none !important; height:100dvh !important; min-height:0 !important; margin:0 !important; padding:22px clamp(20px,3vw,48px) 18px !important; gap:14px !important; position:relative !important; inset:auto !important; left:0 !important; transform:none !important; overflow:hidden !important; }
+body.wg-chat .topbar { position:relative !important; inset:auto !important; left:auto !important; top:auto !important; transform:none !important; width:100% !important; max-width:none !important; height:auto !important; min-height:62px !important; flex:0 0 auto !important; margin:0 !important; padding:8px 12px !important; display:flex !important; align-items:center !important; justify-content:space-between !important; gap:14px !important; border:1px solid rgba(255,255,255,.14) !important; border-radius:20px !important; background:rgba(12,14,17,.82) !important; box-shadow:none !important; backdrop-filter:blur(18px) !important; }
+body.wg-chat .topbar .avatar-wrap { width:44px !important; height:44px !important; flex:0 0 44px !important; }
+body.wg-chat .topbar .avatar { width:44px !important; height:44px !important; border-radius:50% !important; object-fit:cover !important; }
+body.wg-chat .topbar .tools { display:flex !important; flex:0 1 auto !important; flex-wrap:wrap !important; justify-content:flex-end !important; gap:6px !important; align-items:center !important; }
+body.wg-chat .topbar .tools a { display:none !important; }
+body.wg-chat .topbar .tools button { min-height:36px !important; padding:7px 12px !important; border-radius:999px !important; }
+body.wg-chat .chat { width:100% !important; max-width:none !important; flex:1 1 auto !important; min-height:0 !important; margin:0 !important; padding:20px clamp(10px,3vw,40px) !important; align-self:stretch !important; overflow-y:auto !important; border:1px solid rgba(255,255,255,.1) !important; border-radius:24px !important; background:rgba(5,7,9,.28) !important; box-shadow:none !important; scrollbar-color:rgba(255,255,255,.28) transparent; }
+body.wg-chat .msg { width:100% !important; max-width:900px !important; margin:0 auto 18px !important; gap:11px !important; align-items:flex-end !important; }
+body.wg-chat .msg .mini-avatar { width:40px !important; height:40px !important; flex:0 0 40px !important; border-radius:50% !important; overflow:hidden !important; border:1px solid rgba(255,255,255,.2) !important; background:rgba(255,255,255,.08) !important; }
+body.wg-chat .msg .mini-avatar img { display:block !important; width:100% !important; height:100% !important; object-fit:cover !important; border-radius:50% !important; }
+body.wg-chat .msg .body { min-width:0 !important; max-width:min(78%,720px) !important; }
+body.wg-chat .msg .bubble { padding:13px 17px !important; line-height:1.65 !important; border:1px solid rgba(255,255,255,.12) !important; border-radius:20px 20px 20px 6px !important; background:rgba(20,23,27,.92) !important; color:#f3f3f3 !important; box-shadow:0 8px 24px rgba(0,0,0,.16) !important; }
+body.wg-chat .msg.bot .bubble { border-radius:20px 20px 20px 6px !important; }
+body.wg-chat .msg.user .bubble { border-color:rgba(255,255,255,.2) !important; border-radius:20px 20px 6px 20px !important; background:#f0f0f0 !important; color:#171717 !important; }
+body.wg-chat .composer { width:100% !important; max-width:none !important; flex:0 0 auto !important; margin:0 !important; align-self:stretch !important; border:1px solid rgba(255,255,255,.15) !important; border-radius:22px !important; background:rgba(15,17,20,.9) !important; backdrop-filter:blur(18px) !important; }
+body.wg-chat .composer-inner { width:100% !important; max-width:none !important; }
+
+/* --- Agent 页：hero 是内容而非导航，栅格列不重叠 --- */
+body.wg-page .agent-main { display:block !important; width:calc(100% - 48px) !important; max-width:1120px !important; margin:0 auto !important; padding:clamp(30px,5vh,64px) 0 56px !important; }
+body.wg-page header.agent-hero { position:relative !important; inset:auto !important; transform:none !important; display:grid !important; grid-template-columns:minmax(0,1fr) minmax(190px,260px) !important; align-items:end !important; gap:28px !important; width:100% !important; height:auto !important; min-height:0 !important; margin:0 0 26px !important; padding:0 !important; border:0 !important; border-radius:0 !important; background:transparent !important; box-shadow:none !important; backdrop-filter:none !important; }
+body.wg-page .agent-hero > div, body.wg-page .agent-grid > * { min-width:0 !important; margin:0 !important; position:relative !important; }
+body.wg-page .agent-hero h1 { max-width:760px !important; margin:0 !important; font-size:clamp(38px,5vw,64px) !important; line-height:1.05 !important; overflow-wrap:anywhere !important; }
+body.wg-page .agent-availability { position:relative !important; inset:auto !important; width:100% !important; min-width:0 !important; margin:0 !important; }
+body.wg-page .agent-grid { display:grid !important; grid-template-columns:minmax(0,1.5fr) repeat(2,minmax(180px,1fr)) !important; align-items:stretch !important; gap:14px !important; }
+body.wg-page .agent-card-wide { grid-row:span 2 !important; min-height:320px !important; }
+body.wg-page .agent-facts { display:grid !important; grid-template-columns:repeat(3,minmax(0,1fr)) !important; gap:10px !important; }
+body.wg-page .agent-facts > div { min-width:0 !important; overflow-wrap:anywhere !important; }
+body.wg-page .agent-list-card { margin-top:14px !important; }
+@media (max-width:1000px) { body.wg-page .agent-grid { grid-template-columns:repeat(2,minmax(0,1fr)) !important; } body.wg-page .agent-card-wide { grid-row:auto !important; grid-column:1/-1 !important; } }
+
+/* --- 唯一移动端断点 --- */
+@media (max-width:760px) {
+  body.wg-page, body.wg-chat { padding-left:0 !important; }
+  .wg-sidebar { inset:10px 10px auto !important; width:auto !important; height:58px !important; flex-direction:row !important; align-items:center !important; padding:8px !important; border-radius:22px !important; overflow:hidden !important; }
+  .wg-sidebar-brand { flex:0 0 auto !important; border:0 !important; padding:0 7px !important; }
+  .wg-sidebar-brand small { display:none !important; }
+  .wg-sidebar-nav { flex:1 !important; min-width:0 !important; flex-direction:row !important; overflow-x:auto !important; padding:0 !important; gap:2px !important; }
+  .wg-sidebar-nav a { flex:0 0 auto !important; min-height:40px !important; padding:0 9px !important; }
+  .wg-sidebar-nav a span:last-child { display:none !important; }
+  .wg-sidebar-foot { margin:0 !important; padding:0 !important; border:0 !important; }
+  .wg-sidebar-token { width:40px !important; min-width:40px !important; padding:8px !important; font-size:0 !important; }
+  .wg-sidebar-token:first-letter { font-size:15px !important; }
+  body.wg-page > main, body.wg-chat > main { padding-top:82px !important; }
+  body.wg-chat { overflow:auto !important; }
+  body.wg-chat > .app { height:100dvh !important; padding:78px 12px 12px !important; }
+  body.wg-chat .topbar { min-height:58px !important; padding:6px 8px !important; gap:8px !important; }
+  body.wg-chat .topbar .tools { gap:4px !important; }
+  body.wg-chat .topbar .tools button { min-height:32px !important; padding:6px 9px !important; font-size:11px !important; }
+  body.wg-chat .chat { padding:14px 8px !important; border-radius:18px !important; }
+  body.wg-chat .msg .body { max-width:84% !important; }
+  body.wg-chat .msg .mini-avatar { width:32px !important; height:32px !important; flex-basis:32px !important; }
+  body.wg-page .agent-main { width:calc(100% - 28px) !important; padding-top:78px !important; }
+  body.wg-page header.agent-hero { grid-template-columns:1fr !important; gap:16px !important; }
+  body.wg-page .agent-hero h1 { font-size:38px !important; }
+  body.wg-page .agent-grid { grid-template-columns:1fr !important; }
+  body.wg-page .agent-card-wide { grid-column:auto !important; }
+  body.wg-page .agent-facts { grid-template-columns:1fr !important; }
+}

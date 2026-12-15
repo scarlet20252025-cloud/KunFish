@@ -176,3 +176,11 @@ test('恢复默认会清掉自定义提示词，回到正常人格', () => {
 test('人设页把「默认」标成「正常」，避免以为默认是别的人格', () => {
   assert.match(page, /<option value="">正常（默认）<\/option>/, '默认档要写明是正常人格');
 });
+
+test('人格页只编辑人格内容，运行参数统一跳转高级设置', () => {
+  for (const id of ['privateMaxChars', 'groupMaxChars', 'historyTurns', 'groupHistoryTurns', 'emotions', 'proactive', 'opinions', 'links', 'freeChat', 'mutedGroups', 'model']) {
+    assert.doesNotMatch(page, new RegExp('id="' + id + '"'), id + ' 不应在人格页重复出现');
+  }
+  assert.match(page, /运行参数统一在高级设置/);
+  assert.match(page, /href="\/advanced"/);
+});

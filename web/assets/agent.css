@@ -1,0 +1,20 @@
+body.agent-page, .agent-main { background: #050607; }
+.agent-main { min-height: 100vh; padding: clamp(28px, 5vw, 64px) clamp(18px, 5vw, 72px) 48px; color: #f4f7f3; position: relative; overflow: hidden; }
+.agent-main::before { content:""; position:absolute; width:55vw; height:55vw; right:-20vw; top:-30vw; background:radial-gradient(circle, rgba(91,140,112,.20), transparent 66%); pointer-events:none; }
+.agent-main > * { position:relative; z-index:1; max-width:1120px; margin-left:auto; margin-right:auto; }
+.agent-hero { display:flex; align-items:flex-end; justify-content:space-between; gap:32px; padding-bottom:clamp(28px,5vh,58px); }
+.agent-kicker, .agent-label { color:#86a88d; font-size:11px; letter-spacing:.15em; text-transform:uppercase; font-weight:600; }
+.agent-hero h1 { margin:12px 0 14px; max-width:760px; font-family:"BubbledotICG-FinePos","Geist Pixel Circle",monospace; font-size:clamp(30px,5vw,64px); line-height:1.02; letter-spacing:-.045em; font-weight:400; }
+.agent-lead { margin:0; max-width:620px; color:#aab5ac; line-height:1.7; font-size:14px; }
+.agent-availability { min-width:178px; padding:16px 18px; border:1px solid rgba(139,178,147,.28); border-radius:18px; background:rgba(26,36,29,.72); display:grid; grid-template-columns:12px 1fr; gap:3px 9px; box-shadow:0 12px 40px rgba(0,0,0,.22); }
+.agent-availability strong { font-size:14px; }.agent-availability small { grid-column:2; color:#748078; font-size:11px; }
+.agent-pulse { width:9px; height:9px; border-radius:50%; background:#e5a56d; box-shadow:0 0 0 4px rgba(229,165,109,.12); margin-top:3px; }.agent-pulse.live { background:#78d59a; box-shadow:0 0 0 4px rgba(120,213,154,.12); }.agent-pulse.offline{background:#d48181;box-shadow:0 0 0 4px rgba(212,129,129,.12)}
+.agent-grid { display:grid; grid-template-columns:2fr 1fr 1fr; gap:14px; }
+.agent-card { border:1px solid rgba(160,190,166,.18); background:linear-gradient(145deg, rgba(35,49,39,.86), rgba(17,23,19,.86)); border-radius:20px; padding:22px; box-shadow:0 18px 55px rgba(0,0,0,.16); }
+.agent-card-wide { grid-row:span 2; }.agent-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }.agent-card h2 { margin:8px 0 0; font-size:22px; font-weight:500; }.agent-badge { padding:6px 9px; border-radius:999px; background:rgba(229,165,109,.14); color:#e5b17f; font-size:11px; }.agent-badge.ok{background:rgba(120,213,154,.14);color:#8be0a7}
+.agent-facts { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:30px; }.agent-facts div { padding-top:12px; border-top:1px solid rgba(255,255,255,.1); }.agent-facts small,.agent-card p { color:#78847b; font-size:12px; }.agent-facts strong { display:block; margin-top:7px; font-size:14px; font-weight:500; }.agent-note { margin:25px 0 0; color:#aeb9af; line-height:1.6; }
+.agent-number { display:block; font-family:"BubbledotICG-FinePos","Geist Pixel Circle",monospace; font-size:48px; line-height:1; margin:22px 0 8px; }.agent-card > p { margin:0; line-height:1.5; }
+.agent-list-card { margin-top:14px; }.agent-refresh { border:1px solid rgba(170,200,177,.3); background:transparent; color:#bdcbbf; border-radius:999px; padding:8px 13px; cursor:pointer; }.agent-refresh:hover{background:#89a88f;color:#0a110c}
+.agent-empty { min-height:170px; display:grid; place-content:center; text-align:center; color:#acb7ae; }.agent-empty-icon { font-family:monospace; color:#8fac96; font-size:30px; }.agent-empty p { max-width:430px; margin:9px auto 0; }.agent-job{display:flex;justify-content:space-between;padding:14px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+.agent-limits { display:flex; flex-wrap:wrap; gap:8px; padding-top:18px; }.agent-limits span { color:#79857c; font-size:11px; border:1px solid rgba(160,190,166,.15); border-radius:999px; padding:7px 10px; }
+@media(max-width:720px){.agent-main{padding:24px 16px 32px}.agent-hero{display:block}.agent-availability{margin-top:22px}.agent-grid{grid-template-columns:1fr 1fr}.agent-card-wide{grid-column:1/-1;grid-row:auto}.agent-facts{grid-template-columns:1fr}.agent-hero h1{font-size:clamp(32px,10vw,48px)} }

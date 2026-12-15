@@ -8,6 +8,11 @@ const features = require('./features');
 const EMOTIONS = Object.freeze({ cute: '傲娇', angry: '炸毛', other: '其他' });
 const EMOTION_LABELS = EMOTIONS;
 const GENERIC = '通用';
+const CATEGORY_META = Object.freeze({
+  cute: Object.freeze({ meaning: '撒娇、亲近、安慰或软化语气', aliases: ['乖', '抱抱', '亲近', '安慰'], suitableFor: '道歉、安慰、夸奖、轻松聊天和表达喜欢', avoidWhen: '严肃通知、冲突升级、对方明确拒绝表情包' }),
+  angry: Object.freeze({ meaning: '炸毛、吐槽、拒绝或轻度回怼，不代表真的要攻击对方', aliases: ['炸毛', '吐槽', '拒绝', '回怼'], suitableFor: '对方明确开玩笑、轻度冒犯或需要表达不爽时', avoidWhen: '主人求助、悲伤话题、正式信息、对方情绪脆弱时' }),
+  other: Object.freeze({ meaning: '通用反应图，用来补充语气或表达当下反应', aliases: ['通用', '无语', '开心', '疑惑'], suitableFor: '普通闲聊、疑惑、开心、尴尬和没有明确情绪的场景', avoidWhen: '需要准确传达事实、敏感话题或无法确认图片含义时' }),
+});
 // Legacy keys remain accepted by the API, but are never exposed as extra cards.
 const ALIASES = Object.freeze({ cute: 'cute', angry: 'angry', other: 'other',
   happy: 'other', meh: 'other', bored: 'other' });
@@ -18,6 +23,22 @@ const FOLDERS = Object.freeze({
 });
 function normalizeEmotion(value) {
   return typeof value === 'string' && Object.hasOwn(ALIASES, value) ? ALIASES[value] : '';
+}
+function emotionMeta(emotion) {
+  const key = normalizeEmotion(emotion) || 'other';
+  const item = CATEGORY_META[key] || CATEGORY_META.other;
+  return { key, label: EMOTIONS[key], ...item };
+}
+function fileMeaning(file, emotion) {
+  const stem = path.basename(String(file || ''), path.extname(String(file || '')))
+    .replace(/-[a-f0-9]{16}$/i, '').replace(/[._-]+/g, ' ').trim();
+  const meta = emotionMeta(emotion);
+  return stem && !/^sticker( copy)?$/i.test(stem) ? meta.meaning + '；文件线索：' + stem.slice(0, 80) : meta.meaning;
+}
+function imageInfo(dir, emotion, file) {
+  const rel = path.relative(dir, file).split(path.sep).join('/');
+  const meta = emotionMeta(emotion);
+  return { name: path.basename(file), id: rel, meaning: fileMeaning(file, emotion), ...meta };
 }
 const EXTS = ['.gif', '.png', '.jpg', '.jpeg', '.webp'];
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -86,6 +107,25 @@ function categoryImages(dir, emotion) {
 }
 function imagesFor(dir, emotion) { return categoryImages(dir, emotion); }
 function anyImages(dir) { return [...new Set(Object.keys(EMOTIONS).flatMap((key) => categoryImages(dir, key)))]; }
+function galleryCategories(dir) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  return entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+    .map((entry) => entry.name).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+    .map((name) => ({ key: name, label: name, count: listImages(path.join(dir, name), { root: dir, recursive: false }).length }));
+}
+function resolveGalleryImage(dir, category, id) {
+  if (typeof category !== 'string' || !category || category.includes('/') || category.includes('\\') || category.includes(':') || /[\x00-\x1f]/.test(category) || category === '.' || category === '..') return '';
+  if (typeof id !== 'string' || !id || id.includes('\\') || id.includes(':') || /[\x00-\x1f]/.test(id) || id.split('/').some((part) => !part || part === '.' || part === '..')) return '';
+  const folder = path.join(dir, category);
+  try { if (!fs.lstatSync(folder).isDirectory() || fs.lstatSync(folder).isSymbolicLink()) return ''; } catch { return ''; }
+  const files = listImages(folder, { root: dir, recursive: false });
+  const prefix = category + '/';
+  const basename = id.startsWith(prefix) ? id.slice(prefix.length) : id;
+  if (!basename || basename.includes('/')) return '';
+  const matches = files.filter((file) => path.basename(file) === basename);
+  return matches.length === 1 ? matches[0] : '';
+}
 function resolveImage(dir, emotion, id) {
   if (typeof id !== 'string' || !id || /[\\:\x00-\x1f]/.test(id)) return '';
   if (id.split('/').some((part) => !part || part === '.' || part === '..')) return '';
@@ -205,7 +245,11 @@ function pick({ config, root, text = '', request = '', recent = [], rng = Math.r
   // Empty other MUST stay empty. Never borrow angry/cute, even for an explicit
   // request; otherwise default chat still sends the two excluded categories.
   const file = choose(categoryImages(dir, emotion), rng, recent);
-  return file ? { emotion, path: file } : null;
+  if (!file) return null;
+  const meta = emotionMeta(emotion);
+  const detected = strongEmotion(text || request);
+  const selectionReason = want ? '对方明确要求发送表情包' : detected ? `回复情绪命中「${meta.label}」` : `按「${meta.label}」分类概率 ${Math.round(chanceFor(config, emotion) * 100)}% 选择`;
+  return { emotion, path: file, meaning: fileMeaning(file, emotion), selectionReason, aliases: meta.aliases, suitableFor: meta.suitableFor, avoidWhen: meta.avoidWhen };
 }
 
 // Validate magic + basic dimensions before writing. Bridge additionally decodes via Pillow before sending.
@@ -265,5 +309,6 @@ function upload(config, root, emotion, files) {
   return uploaded;
 }
 module.exports = { EMOTIONS, EMOTION_LABELS, normalizeEmotion, GENERIC, EXTS, MAX_FILE_BYTES, MAX_UPLOAD_FILES,
-  hasEmotion, resolveImage, safeDirectory, migrateLegacy, stickerDir, regularFile, listImages, categoryImages, imagesFor, anyImages, isOn,
-  detectEmotion, chanceFor, choose, pick, isStickerRequest, strongEmotion, randomPool, imageType, upload };
+  hasEmotion, resolveImage, resolveGalleryImage, galleryCategories, safeDirectory, migrateLegacy, stickerDir, regularFile, listImages, categoryImages, imagesFor, anyImages, isOn,
+  detectEmotion, chanceFor, choose, pick, isStickerRequest, strongEmotion, randomPool, imageType, upload,
+  emotionMeta, imageInfo, fileMeaning, CATEGORY_META };

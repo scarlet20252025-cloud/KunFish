@@ -16,12 +16,16 @@ const path = require('node:path');
  */
 const PROVIDERS = {
   deepseek: {
-    label: 'DeepSeek 官方（效果最好，按量付费）',
+    label: 'DeepSeek 官方（V4.1-Flash，按量付费）',
     baseUrl: 'https://api.deepseek.com',
-    model: 'deepseek-chat',
+    // 2026-11 官方 GET /models 只有 deepseek-flash（name = DeepSeek-V4.1-Flash，
+    // 支持图片输入）和 deepseek-v4-pro。deepseek-chat / deepseek-reasoner 是旧名，
+    // 官方会 404；deepseek-v4.1-flash 是第三方中转站别名，官方同样没有。
+    // 界面以前只列旧名，所以用户「选不回之前用的官方模型」。
+    model: 'deepseek-flash',
     needsKey: true,
-    hint: '在 platform.deepseek.com 创建 Key，几块钱能用很久',
-    models: ['deepseek-chat', 'deepseek-reasoner'],
+    hint: '在 platform.deepseek.com 创建 Key；官方模型只有 deepseek-flash 与 deepseek-v4-pro，填旧名会 404',
+    models: ['deepseek-flash', 'deepseek-v4-pro'],
   },
   zhipu: {
     label: '智谱 GLM-4-Flash（免费）',
@@ -104,7 +108,8 @@ const DEFAULT_CONFIG = {
     provider: 'deepseek',
     apiKey: '',
     baseUrl: 'https://api.deepseek.com',
-    model: 'deepseek-chat',
+    // 官方模型名，见 PROVIDERS.deepseek 注释（旧名 deepseek-chat 会 404）
+    model: 'deepseek-flash',
     // 采样参数：以前是 temperature 1.15 + frequency_penalty 0.35 + presence_penalty 0.25。
     // 惩罚项会强迫模型避开常用词，温度又高，于是它去挑生僻搭配 —— 语法还是中文，
     // 语义全散了：句子开头通顺、越说越离谱、越说越长，最后撞上 max_tokens 被截断。
@@ -113,16 +118,26 @@ const DEFAULT_CONFIG = {
     frequencyPenalty: 0,
     presencePenalty: 0,
     maxTokens: 700,
-    timeoutMs: 45000,
+    // 单次请求等 30 秒。以前是 45 秒 + 总预算 90 秒，于是「第一次超时 45s、第二次又 45s、
+    // 预算刚好用完」，日志看着就像「只重试一次就放弃」。30 秒 + 110 秒预算能塞进
+    // 3 次完整尝试（30+2+30+4+30≈96s）。生产 config.json 覆盖成 22s，能塞 4 次。
+    timeoutMs: 30000,
+    // 总预算必须明显小于桥接发 /webhook 的 HTTP 超时（150s），否则后端还在退避、
+    // 桥接已经先把超时文案发出去了。注意 llm.js 里还有一道 110s 的硬上限；
+    // 生产 config.json 把单次超时定成 22s，配合 110s 预算 ≈ 4 次完整尝试。
+    retryBudgetMs: 110000,
+    retryMaxAttempts: 6,
+    retryJitter: 0.2,
+    retryDelaysMs: [2000, 4000, 8000, 16000, 30000],
   },
   persona: {
-    name: '鲸鲸',
+    name: '鲲鲲',
     age: 23,
     job: '自由职业',
     appearance: '深蓝色长卷发，头发上别着一枚鲸尾发夹，常穿深蓝色水手领裙子，怀里或包里总有一只软乎乎的蓝鲸玩偶（你叫它小蓝鲸）。',
     personality: '温柔但有点小倔，嘴硬心软，慢热；熟了话很多，会害羞、会怼人、会犯懒、偶尔 emo。',
-    background: '因为头像和玩偶全是鲸鱼，朋友开玩笑叫你「鲸鱼娘」，你也就认了。',
-    aliases: ['鲸鲸', '小鲸娘', '鲸娘', '深鲸娘', '鲸鱼娘', '小鲸'],
+    background: '因为头像和玩偶全是鲸鱼，朋友开玩笑叫你「鲲鲲」，你也就认了。',
+    aliases: ['鲲鲲', '小鲲', '深海鲲', '鲸鲸', '小鲸'], // 旧称呼只用于识别历史称呼，不用于自称
     ownerName: '主人',
     // 主人名单：填你自己的昵称 / wxid，谁填谁就是主人（留空 = 没有主人）
     master: {
@@ -152,6 +167,7 @@ const DEFAULT_CONFIG = {
     testChat: '文件传输助手', // 控制台「发送测试表情包」默认发到哪
   },
   features: {
+    agentWorkbench: false,
     stickers: false,
     groupAddressGuard: true,
     fightQuoteCheck: true,
@@ -473,8 +489,29 @@ function saveSettings(cfg, patch) {
     next.apiKey = keys[providerName] || '';
   }
   if (Object.keys(keys).length) next.keys = keys;
-  const activeProfile = (Array.isArray(next.modelProfiles) ? next.modelProfiles : []).find((profile) => profile && profile.id === next.activeProfileId);
+  let activeProfile = (Array.isArray(next.modelProfiles) ? next.modelProfiles : []).find((profile) => profile && profile.id === next.activeProfileId);
   if (activeProfile) {
+    // 命名配置被激活时，设置页表单里新填的 provider/地址/模型以前会被下面几行
+    // 静默改回配置旧值 —— 这就是用户反馈的「只能保存，却不能读取选择」。
+    // 只有显式提交且与当前配置不同的字段才同步回命名配置本身，保证：
+    // ① 保存后读回的是新选择；② activate/save 这类「值没变」的调用不会误改配置。
+    const differs = (key) => patch && patch[key] !== undefined && String(patch[key]) !== String(activeProfile[key]);
+    const changed = differs('provider') || differs('baseUrl') || differs('model') || differs('temperature');
+    if (changed) {
+      const updated = {
+        ...activeProfile,
+        provider: String(patch.provider ?? activeProfile.provider),
+        baseUrl: String(patch.baseUrl ?? activeProfile.baseUrl),
+        model: String(patch.model ?? activeProfile.model),
+        temperature: patch.temperature ?? activeProfile.temperature,
+      };
+      next.modelProfiles = (Array.isArray(next.modelProfiles) ? next.modelProfiles : [])
+        .map((p) => (p && p.id === activeProfile.id ? updated : p));
+      if (patch.apiKey) {
+        next.profileKeys = { ...(next.profileKeys || {}), [activeProfile.id]: String(patch.apiKey).trim() };
+      }
+      activeProfile = updated;
+    }
     next.provider = activeProfile.provider; next.baseUrl = activeProfile.baseUrl; next.model = activeProfile.model;
     next.temperature = activeProfile.temperature;
     next.apiKey = String((next.profileKeys || {})[activeProfile.id] || '');

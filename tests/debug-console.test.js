@@ -144,6 +144,11 @@ test('桥接会热更新配置（调试台改完不用重启）', () => {
   assert.match(body, /SYSTEM_SENDER_NAMES/, '忽略名单也要刷新');
 });
 
-test('调试台明确告诉用户「5 秒内自动生效」', () => {
-  assert.match(debugPage, /5 秒内自动重读/, '页面上要写清楚，别让人以为要重启');
+
+test('调试台不再渲染人格和视觉模型重复编辑字段', () => {
+  assert.match(debugPage, /HIDDEN_DEBUG_FIELDS/);
+  assert.match(debugPage, /vision\.apiKey/);
+  assert.match(debugPage, /HIDDEN_DEBUG_FIELDS\.has\(path\)/);
+  assert.match(debugPage, /人格内容请在「人设」页维护/);
+  assert.match(debugPage, /模型和密钥请在「高级」页维护/);
 });

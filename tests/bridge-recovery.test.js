@@ -59,8 +59,12 @@ test('被标成「图片」的表情包也要装死，不能送视觉模型', ()
   const fn = bridge.slice(bridge.indexOf('def on_message_inner'));
   const body = fn.slice(0, fn.indexOf('\n    def ', 10));
   assert.match(body, /if "<emoji" in content:/, '要按正文里的 emoji XML 兜底');
-  assert.ok(body.indexOf('if "<emoji" in content:') < body.indexOf('describe_image(msg)'),
-    '兜底必须排在图片识别之前');
+  // 兜底必须排在整段图片处理之前：只要正文是 emoji，就绝不能再进 prepare/describe 图片链路。
+  const guardAt = body.indexOf('if "<emoji" in content:');
+  const imageAt = body.indexOf('if mtype == "图片":');
+  assert.ok(guardAt > 0 && imageAt > guardAt, '兜底必须排在图片识别之前');
+  const describeAt = body.indexOf('describe_image(');
+  assert.ok(describeAt === -1 || describeAt > guardAt, 'describe_image 不能在 emoji 兜底之前被调用');
   assert.match(body, /收到表情包（被标成图片），装死/, '要留下日志');
 });
 test('UIA 彻底不行时有键盘兜底通道（Ctrl+F 搜索会话 → 粘贴 → 回车，并回读确认）', () => {

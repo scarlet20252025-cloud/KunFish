@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#0a0c10" />
+<title>鲲鲲表情包管理</title>
+<style>
+  .tabs { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tabs button { padding: 6px 14px !important; }
+  .tabs button.on { background: var(--wg-accent) !important; color: var(--wg-accent-ink) !important; border-color: var(--wg-accent) !important; font-weight: 650 !important; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .toolbar input[type="text"] { flex: 1 1 260px; min-width: 160px; }
+  .toolbar select { padding: 6px 10px; }
+  
+  .cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; margin-top: 16px; }
+  .cat-card { border: 1px solid var(--wg-border-soft); border-radius: 8px; padding: 12px; text-align: center; cursor: pointer; transition: all .15s; }
+  .cat-card:hover { border-color: var(--wg-accent); background: rgba(56,189,248,0.04); }
+  .cat-card.selected { border-color: var(--wg-accent); border-width: 2px; background: rgba(56,189,248,0.08); }
+  .cat-card .name { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+  .cat-card .desc { font-size: 11.5px; color: var(--wg-muted); margin-bottom: 8px; min-height: 32px; }
+  .cat-card .count { font-size: 13px; color: var(--wg-accent); font-weight: 650; }
+  .cat-card .thumb { width: 100%; height: 100px; object-fit: contain; margin-bottom: 8px; background: rgba(255,255,255,0.02); border-radius: 4px; }
+  
+  .img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin-top: 16px; }
+  .img-item { position: relative; border: 1px solid var(--wg-border-soft); border-radius: 6px; padding: 4px; cursor: pointer; transition: all .12s; background: rgba(255,255,255,0.01); }
+  .img-item:hover { border-color: var(--wg-accent); transform: scale(1.05); box-shadow: 0 4px 12px rgba(56,189,248,0.15); }
+  .img-item.selected { border-color: var(--wg-accent); border-width: 2px; background: rgba(56,189,248,0.08); }
+  .img-item img { width: 100%; height: 100px; object-fit: contain; display: block; }
+  .img-item .fname { font-size: 10px; color: var(--wg-muted); margin-top: 4px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+  .img-item .sel-check { position: absolute; top: 6px; right: 6px; width: 18px; height: 18px; background: var(--wg-accent); border-radius: 50%; display: none; align-items: center; justify-content: center; color: white; font-size: 11px; font-weight: bold; }
+  .img-item.selected .sel-check { display: flex; }
+  
+  .hint2 { color: var(--wg-muted); font-size: 12px; }
+  .badge { display: inline-block; padding: 2px 6px; font-size: 11px; border-radius: 4px; background: var(--wg-surface-2); color: var(--wg-muted); margin-left: 6px; }
+  .badge.special { background: rgba(247,147,23,0.15); color: #f79317; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 9999; }
+  .modal.show { display: flex; }
+  .modal-content { background: var(--wg-bg); border: 1px solid var(--wg-border); border-radius: 12px; padding: 20px; max-width: 90vw; max-height: 90vh; overflow: auto; }
+  .modal-content img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; }
+  .upload-area { border: 2px dashed var(--wg-border-soft); border-radius: 8px; padding: 32px; text-align: center; cursor: pointer; transition: all .15s; margin: 16px 0; }
+  .upload-area:hover, .upload-area.drag-over { border-color: var(--wg-accent); background: rgba(56,189,248,0.04); }
+  .upload-area.drag-over { border-width: 3px; }
+  
+  #catPane, #imgPane { display: none; }
+  #catPane.active, #imgPane.active { display: block; }
+</style>
+<link rel="stylesheet" href="/assets/whale.css?v=20261114-0229" />
+<script src="/assets/whale-auth.js?v=20261114-0229"></script>
+<script src="/assets/whale-nav.js?v=20261114-0229"></script>
+</head>
+<body>
+<header>
+  <h1>表情包管理</h1>
+  <small>支持批量导入/导出、拖拽上传、分类管理。改完保存立即生效。</small>
+  <span style="flex:1"></span>
+  <a href="/">回聊天</a>
+  <a href="/slang">梗库</a>
+  <a href="/advanced">高级设定</a>
+  <a href="/logs">日志中心</a>
+</header>
+
+<main>
+  <div class="card">
+    <div class="tabs">
+      <button id="tabCat" class="on">分类管理 <span id="cCat"></span></button>
+      <button id="tabImg">表情包浏览 <span id="cImg"></span></button>
+      <button id="tabImport">批量导入</button>
+      <span style="flex:1"></span>
+      <span class="hint2" id="srcHint"></span>
+    </div>
+  </div>
+
+  <!-- 分类管理面板 -->
+  <div id="catPane" class="active">
+    <div class="card">
+      <div class="toolbar">
+        <input type="text" id="qCat" placeholder="搜索分类..." />
+        <button id="showAll">显示全部</button>
+        <button id="showRegular">常规情绪</button>
+        <button id="showSpecial">特殊场景</button>
+        <button id="addCat">+ 新增分类</button>
+        <button id="saveCat" class="primary">保存分类</button>
+        <span class="hint2" id="statCat"></span>
+      </div>
+      <div id="catGrid" class="cat-grid"></div>
+      <div class="card" style="margin-top:14px">
+        <h3>发送认知</h3>
+        <p class="hint2">这里记录程序实际挑选和桥接回执。只有“已确认”才代表微信发送成功；“已选中/处理中/未确认/失败”都不能当成已发出。</p>
+        <div id="stickerJobs" class="hint2">读取中…</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 表情包浏览面板 -->
+  <div id="imgPane">
+    <div class="card">
+      <div class="toolbar">
+        <select id="selCat"><option value="">选择分类...</option></select>
+        <input type="text" id="qImg" placeholder="搜索文件名..." />
+        <button id="selectAll">全选</button>
+        <button id="selectNone">取消选择</button>
+        <button id="moveBtn">移动到...</button>
+        <button id="delBtn" style="color:var(--wg-warn)">删除选中</button>
+        <button id="refreshImg">刷新</button>
+        <span class="hint2" id="statImg"></span>
+      </div>
+      <div class="upload-area" id="uploadArea">
+        <div>📤 拖拽图片到这里上传，或点击选择文件</div>
+        <div class="hint2" style="margin-top:8px">支持 .jpg / .png / .gif</div>
+        <input type="file" id="fileInput" multiple accept="image/jpeg,image/png,image/gif" style="display:none" />
+      </div>
+      <div id="imgGrid" class="img-grid"></div>
+    </div>
+  </div>
+
+  <!-- 批量导入面板 -->
+  <div id="importPane" style="display:none">
+    <div class="card">
+      <h3>从 GitHub 导入表情包</h3>
+      <p class="hint2">仓库: <code>shirachino/astrbot-deepseek-meme-pack</code></p>
+      <div class="toolbar">
+        <button id="fetchManifest">获取清单</button>
+        <button id="importAll" class="primary">导入全部</button>
+        <button id="importSelected">仅导入选中</button>
+        <span class="hint2" id="statImport"></span>
+      </div>
+      <div id="manifestGrid" class="cat-grid"></div>
+    </div>
+  </div>
+</main>
+
+<!-- 预览模态框 -->
+<div id="modal" class="modal">
+  <div class="modal-content">
+    <button onclick="document.getElementById('modal').classList.remove('show')" style="margin-bottom:12px">关闭</button>
+    <img id="modalImg" src="" alt="预览" />
+    <p id="modalInfo" class="hint2" style="margin-top:12px;text-align:center"></p>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var categories = {};
+  var currentCat = '';
+  var images = [];
+  var selected = new Set();
+  var filter = 'all'; // all, regular, special
+
+  function toast(msg, bad) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.className = 'show' + (bad ? ' bad' : '');
+    setTimeout(function () { t.className = ''; }, 2800);
+  }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function withToken(url) { return url; }
+
+  function renderJobs(jobs) {
+    var el = $('stickerJobs');
+    if (!el) return;
+    var labels = { queued: '已排队', reserved: '已选中', sending: '处理中', confirmed: '已确认发送', unconfirmed: '未确认', failed: '失败', cancelled: '已取消' };
+    jobs = Array.isArray(jobs) ? jobs.slice(-20).reverse() : [];
+    if (!jobs.length) { el.textContent = '当前还没有表情包任务记录。'; return; }
+    el.innerHTML = jobs.map(function (job) {
+      var state = labels[job.status] || job.status || '未知状态';
+      var detail = [job.meaning, job.selectionReason, job.error].filter(Boolean).join('；');
+      return '<div style="padding:8px 0;border-bottom:1px solid var(--wg-border-soft)">' +
+        '<strong>' + esc(job.filename || job.emotion || '未命名') + '</strong> · ' + esc(state) +
+        ' · 目标：' + esc(job.chat || '未知') + (detail ? '<br><span class="hint2">' + esc(detail) + '</span>' : '') + '</div>';
+    }).join('');
+  }
+
+  function renderStatus(j) {
+    if (!j || !j.ok) return;
+    renderJobs(j.jobs || []);
+  }
+
+  function categoryMeaning(cat, key) {
+    if (cat.meaning || cat.description) return cat.meaning || cat.description;
+    var k = String(key || '').toLowerCase();
+    var known = {
+      cute: '撒娇、亲近、安慰或软化语气；适合轻松聊天、夸奖和表达喜欢。',
+      angry: '炸毛、吐槽、拒绝或轻度回怼；不代表真的要攻击对方。',
+      other: '通用反应图，用来补充语气或表达开心、疑惑、尴尬等反应。',
+      '傲娇': '撒娇、嘴硬或亲近反应；适合轻松互动，不用于严肃信息。',
+      '炸毛': '表达不爽、吐槽或轻度回怼；不能当作真正攻击。',
+      '其他': '通用反应图；具体含义要结合图片预览和当前对话判断。',
+    };
+    if (known[k]) return known[k];
+    var label = String(cat.name || '').toLowerCase();
+    if (known[label]) return known[label];
+    if (k.startsWith('_')) return '特殊分类「' + key + '」：当前仅作为库存展示，需先预览图片确认含义；程序不会把它自动当成已发送。';
+    return '该分类暂时没有语义标签，请先预览图片，再结合当前对话判断；文件存在不等于已经发送。';
+  }
+
+  // ========== 分类管理 ==========
+  function renderCategories() {
+    var kw = ($('qCat').value || '').trim().toLowerCase();
+    var html = '';
+    var total = 0, shown = 0;
+    Object.keys(categories).forEach(function (key) {
+      var cat = categories[key];
+      var isSpecial = key.startsWith('_');
+      if (filter === 'regular' && isSpecial) return;
+      if (filter === 'special' && !isSpecial) return;
+      if (kw && key.toLowerCase().indexOf(kw) < 0 && (cat.description || '').toLowerCase().indexOf(kw) < 0) return;
+      total++;
+      shown++;
+       var sendCategory = ['cute', 'angry', 'other'].indexOf(key) >= 0;
+      var badge = isSpecial ? '<span class="badge special">特殊</span>' : sendCategory ? '<span class="badge">发送分类</span>' : '<span class="badge special">图库</span>';
+      html += '<div class="cat-card' + (sendCategory ? '' : ' gallery-only') + '" data-cat="' + esc(key) + '">' +
+        '<div class="name">' + esc(cat.name || key) + badge + '</div>' +
+        '<div class="desc">' + esc(categoryMeaning(cat, key) || '无描述') + '</div>' +
+         (cat.aliases && cat.aliases.length ? '<div class="hint2">别名：' + esc(cat.aliases.join('、')) + '</div>' : '') +
+         (cat.suitableFor ? '<div class="hint2">适合：' + esc(cat.suitableFor) + '</div>' : '') +
+         (cat.avoidWhen ? '<div class="hint2">避免：' + esc(cat.avoidWhen) + '</div>' : '') +
+        '<div class="count">' + (cat.count || 0) + ' 个表情包</div></div>';
+    });
+    $('catGrid').innerHTML = html || '<div class="hint2">没有匹配的分类</div>';
+    $('statCat').textContent = '共 ' + Object.keys(categories).length + ' 个分类' + (shown < total ? '，匹配 ' + shown + ' 个' : '');
+    $('cCat').textContent = '(' + Object.keys(categories).length + ')';
+  }
+
+  $('catGrid').addEventListener('click', function (e) {
+    var card = e.target.closest('.cat-card');
+    if (!card) return;
+    var key = card.getAttribute('data-cat');
+    currentCat = key;
+    $('selCat').value = key;
+    $('tabImg').click();
+    loadImages();
+  });
+
+  function loadCategories() {
+    fetch(withToken('/api/stickers/status'), { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error(r.status === 403 ? '远程访问需要令牌，请点击左下角“令牌”填写' : 'HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      if (!j.ok) throw new Error(j.error || '表情包服务不可用');
+       renderStatus(j);
+      // Display original on-disk folders; keep the canonical sending categories separate.
+      categories = {};
+      (j.gallery || []).forEach(function (cat) {
+        categories[cat.key] = { name: cat.label || cat.key, count: cat.count || 0, files: cat.items || [], galleryOnly: ['cute', 'angry', 'other', '傲娇', '炸毛', '其他'].indexOf(cat.key) < 0 };
+      });
+      renderCategories();
+      var opts = '<option value="">选择分类...</option>';
+      Object.keys(categories).forEach(function (k) {
+        opts += '<option value="' + esc(k) + '">' + esc(categories[k].name || k) + (categories[k].galleryOnly ? '（只读图库）' : '（发送分类）') + '</option>';
+      });
+      $('selCat').innerHTML = opts;
+    }).catch(function (e) { toast('加载分类失败：' + e.message, true); });
+  }
+
+  $('qCat').oninput = renderCategories;
+  $('showAll').onclick = function () { filter = 'all'; renderCategories(); };
+  $('showRegular').onclick = function () { filter = 'regular'; renderCategories(); };
+  $('showSpecial').onclick = function () { filter = 'special'; renderCategories(); };
+  $('saveCat').onclick = function () { toast('分类保存功能开发中'); };
+  $('addCat').onclick = function () { toast('新增分类功能开发中'); };
+
+  // ========== 表情包浏览 ==========
+  function renderImages() {
+    var kw = ($('qImg').value || '').trim().toLowerCase();
+    var html = '';
+    var shown = 0;
+    images.forEach(function (img, i) {
+      if (kw && img.name.toLowerCase().indexOf(kw) < 0) return;
+      shown++;
+      var sel = selected.has(img.name) ? ' selected' : '';
+      html += '<div class="img-item' + sel + '" data-idx="' + i + '">' +
+        '<div class="sel-check">✓</div>' +
+        '<img src="' + withToken('/api/stickers/image?emotion=' + encodeURIComponent(currentCat) + '&galleryCategory=' + encodeURIComponent(currentCat) + '&file=' + encodeURIComponent(img.id || img.name)) + '" alt="" />' +
+        '<div class="fname">' + esc(img.name) + '</div></div>';
+    });
+    $('imgGrid').innerHTML = html || '<div class="hint2">这个分类还没有表情包</div>';
+    $('statImg').textContent = '共 ' + images.length + ' 个' + (shown < images.length ? '，匹配 ' + shown + ' 个' : '') + ' | 已选 ' + selected.size + ' 个';
+    $('cImg').textContent = '(' + images.length + ')';
+  }
+
+  $('imgGrid').addEventListener('click', function (e) {
+    var item = e.target.closest('.img-item');
+    if (!item) return;
+    var idx = Number(item.getAttribute('data-idx'));
+    var img = images[idx];
+    if (!img) return;
+    if (e.ctrlKey || e.metaKey) {
+      // 多选
+      if (selected.has(img.name)) selected.delete(img.name);
+      else selected.add(img.name);
+      renderImages();
+    } else {
+      // 预览
+      $('modalImg').src = withToken('/api/stickers/image?emotion=' + encodeURIComponent(currentCat) + '&galleryCategory=' + encodeURIComponent(currentCat) + '&file=' + encodeURIComponent(img.id || img.name));
+      $('modalInfo').textContent = img.name + ' (' + (img.size || 0) + ' bytes)';
+      $('modal').classList.add('show');
+    }
+  });
+
+  function loadImages() {
+    if (!currentCat) { toast('请先选择分类', true); return; }
+    fetch(withToken('/api/stickers/status'), { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      var cat = (j.gallery || []).find(function (x) { return x.key === currentCat; });
+      images = cat && (cat.items || []) || [];
+      selected.clear();
+      var readOnly = Boolean(categories[currentCat] && categories[currentCat].galleryOnly);
+      $('delBtn').hidden = readOnly;
+      $('uploadArea').hidden = readOnly;
+      renderImages();
+    }).catch(function (e) { toast('加载表情包失败：' + e.message, true); });
+  }
+
+  $('selCat').onchange = function () { currentCat = this.value; loadImages(); };
+  $('qImg').oninput = renderImages;
+  $('selectAll').onclick = function () { images.forEach(function (img) { selected.add(img.name); }); renderImages(); };
+  $('selectNone').onclick = function () { selected.clear(); renderImages(); };
+  $('refreshImg').onclick = loadImages;
+  $('delBtn').onclick = function () {
+    if (!selected.size) { toast('请先选择要删除的表情包'); return; }
+    if (!confirm('确定删除选中的 ' + selected.size + ' 个表情包？')) return;
+    Promise.all(Array.from(selected).map(function (name) {
+      return fetch('/api/stickers/delete', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emotion: currentCat, file: name })
+      });
+    })).then(function () { toast('已删除 ' + selected.size + ' 个表情包'); loadImages(); })
+      .catch(function (e) { toast('删除失败：' + e.message, true); });
+  };
+  $('moveBtn').onclick = function () { toast('移动功能开发中'); };
+
+  // 上传
+  var uploadArea = $('uploadArea');
+  var fileInput = $('fileInput');
+  uploadArea.onclick = function () { fileInput.click(); };
+  fileInput.onchange = function () {
+    var files = Array.from(this.files);
+    if (!files.length) return;
+    if (!currentCat) { toast('请先选择分类', true); return; }
+    uploadFiles(files);
+  };
+  uploadArea.addEventListener('dragover', function (e) { e.preventDefault(); uploadArea.classList.add('drag-over'); });
+  uploadArea.addEventListener('dragleave', function () { uploadArea.classList.remove('drag-over'); });
+  uploadArea.addEventListener('drop', function (e) {
+    e.preventDefault();
+    uploadArea.classList.remove('drag-over');
+    if (!currentCat) { toast('请先选择分类', true); return; }
+    var files = Array.from(e.dataTransfer.files).filter(function (f) { return f.type.startsWith('image/'); });
+    uploadFiles(files);
+  });
+
+  function uploadFiles(files) {
+    toast('正在上传 ' + files.length + ' 个文件...');
+    Promise.all(files.map(function (file) {
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve({ name: file.name, data: reader.result.split(',')[1] }); };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    })).then(function (b64files) {
+      return fetch('/api/stickers/upload', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emotion: currentCat, files: b64files })
+      });
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j.ok) { toast('已上传 ' + files.length + ' 个表情包'); loadImages(); }
+      else toast('上传失败：' + (j.error || ''), true);
+    }).catch(function (e) { toast('上传失败：' + e.message, true); });
+  }
+
+  // ========== Tab 切换 ==========
+  function setPane(name) {
+    $('catPane').className = name === 'cat' ? 'active' : '';
+    $('imgPane').className = name === 'img' ? 'active' : '';
+    $('importPane').style.display = name === 'import' ? '' : 'none';
+    $('tabCat').className = name === 'cat' ? 'on' : '';
+    $('tabImg').className = name === 'img' ? 'on' : '';
+    $('tabImport').className = name === 'import' ? 'on' : '';
+  }
+  $('tabCat').onclick = function () { setPane('cat'); };
+  $('tabImg').onclick = function () { setPane('img'); if (currentCat) loadImages(); };
+  $('tabImport').onclick = function () { setPane('import'); };
+
+  // ========== 初始化 ==========
+  loadCategories();
+  setPane('cat');
+})();
+</script>
+</body>
+</html>

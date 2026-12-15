@@ -144,15 +144,17 @@ test('演示台词：命中意图、不会为空、群聊更短', () => {
   }
 });
 
-test('splitBubbles：短句一条，长句按句号拆，数量受限', () => {
+test('splitBubbles：按目标拆泡，但单泡与多泡都不丢回复尾部', () => {
   assert.deepEqual(persona.splitBubbles('咕噜~', { maxChars: 50, maxBubbles: 2 }), ['咕噜~']);
   const long = '第一句话。第二句话！第三句话？第四句话。第五句话。';
   const bubbles = persona.splitBubbles(long, { maxChars: 12, maxBubbles: 2 });
   assert.ok(bubbles.length >= 1 && bubbles.length <= 2);
-  assert.ok(bubbles.join('').length > 0);
+  assert.equal(bubbles.join(''), long);
+  const formatted = '第一句。 第二句。\n第三句接着讲。';
+  assert.equal(persona.splitBubbles(formatted, { maxChars: 10, maxBubbles: 2 }).join(''), formatted);
   const one = persona.splitBubbles(long, { maxChars: 12, maxBubbles: 1 });
   assert.equal(one.length, 1);
-  assert.ok(one[0].length <= 20);
+  assert.equal(one[0], long);
 });
 
 test('主人设定：Master 被当成唯一的主人/家人', () => {
@@ -226,85 +228,26 @@ test('认真讨论时允许更长回复，并带观点/例子要求', () => {
   assert.doesNotMatch(plain, /认真讨论模式/);
 });
 
-test('吵架大赛预设存在，且能切过去（火力全开但不碰四条硬底线）', async () => {
-  const fs2 = require('node:fs');
-  const path2 = require('node:path');
-  const { startServer } = require('../server');
-  const root = fs2.mkdtempSync(path2.join(require('node:os').tmpdir(), 'whale-fight-'));
-  fs2.writeFileSync(path2.join(root, 'config.json'), JSON.stringify({ server: { port: 0, openBrowser: false }, watchConfig: false, log: { level: 'error' } }));
-  fs2.mkdirSync(path2.join(root, 'personas'), { recursive: true });
-  const presetSrc = path2.resolve(__dirname, '..', 'personas', 'persona-v4-fight.json');
-  fs2.copyFileSync(presetSrc, path2.join(root, 'personas', 'persona-v4-fight.json'));
-
-  const inst = await startServer({ root, env: { WHALE_LOG_FILE: '' }, port: 0, openBrowser: false });
-  try {
-    const list = await (await fetch(`${inst.url}/api/persona/presets`)).json();
-    assert.ok(list.presets.some((p) => p.id === 'persona-v4-fight'), '预设要出现在列表里');
-    const applied = await (
-      await fetch(`${inst.url}/api/persona/preset`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: inst.url },
-        body: JSON.stringify({ id: 'persona-v4-fight' }),
-      })
-    ).json();
-    assert.equal(applied.ok, true, '要能切过去');
-    const prompt = await (
-      await fetch(`${inst.url}/api/debug/prompt`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: inst.url },
-        body: JSON.stringify({ senderId: 'x', senderName: '路人', chatType: 'group', text: '你个垃圾' }),
-      })
-    ).json();
-    assert.match(prompt.system, /吵架大赛/, '提示词要带上比赛模式');
-    assert.match(prompt.system, /脏话随便用|脏话/, '要明确允许脏话');
-    assert.match(prompt.system, /火力全开 MAX|最高火力档/, '要标明最高火力档');
-    assert.match(prompt.system, /四条硬边界|不针对性别、地域、民族、宗教、疾病的歧视性称呼/, '硬边界要保留');
-  } finally {
-    await inst.close();
-    fs2.rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
-  }
-});
-
-test('吵架大赛模式用加辣回怼库，普通模式不受影响', () => {
+test('当前反击规则只允许短句、无脏字并在第三轮收束', () => {
   const persona = require('../src/persona');
-  const fightCfg = { persona: { sourcePreset: 'persona-v4-fight' } };
-  const normalCfg = { persona: { sourcePreset: 'persona-v3' } };
-  const fightLines = [];
-  const normalLines = [];
-  for (let i = 0; i < 60; i += 1) {
-    fightLines.push(persona.clapbackPick(['重', '爹味', '反问'], () => i / 60, fightCfg));
-    normalLines.push(persona.clapbackPick(['重', '爹味', '反问'], () => i / 60, normalCfg));
-  }
-  // 加辣库里存在默认库没有的狠句
-  assert.ok(fightLines.some((l) => /脑子|废物|小丑|爹|破防/.test(l)), '吵架模式要能取到加辣台词');
-  assert.ok(normalLines.every((l) => !/你妈生你的时候|我他妈|杂碎/.test(l)), '普通模式不能出现加辣库的句子');
-  assert.notDeepEqual(fightLines.slice(0, 5), normalLines.slice(0, 5), '两个模式的台词池应该不同');
+  const config = require('../src/config').DEFAULT_CONFIG;
+  const prompt = persona.buildSystem({
+    config: JSON.parse(JSON.stringify(config)),
+    msg: { platform: 'wechat', chatType: 'group', senderName: '路人', text: '你个垃圾', cleanText: '你个垃圾', fight: true, fightTarget: { name: '路人', text: '你个垃圾' } },
+  });
+  assert.match(prompt, /最多 1[–～-]2 句|最多1[–～-]2句|短回击/);
+  assert.match(prompt, /不带脏字|禁止脏字/);
+  assert.match(prompt, /第三轮|收尾/);
+  assert.doesNotMatch(prompt, /最大档|往死里骂|直接冲.*开炮|脏话随便用/);
 });
 
-test('吵架预设支持「一句话一条」：maxBubbles 会写进 config.chat', async () => {
-  const fs2 = require('node:fs');
-  const path2 = require('node:path');
-  const os2 = require('node:os');
-  const { startServer } = require('../server');
-  const root = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'whale-bubble-'));
-  fs2.writeFileSync(path2.join(root, 'config.json'), JSON.stringify({ server: { port: 0, openBrowser: false }, watchConfig: false, log: { level: 'error' } }));
-  fs2.mkdirSync(path2.join(root, 'personas'), { recursive: true });
-  fs2.copyFileSync(path2.resolve(__dirname, '..', 'personas', 'persona-v4-fight.json'), path2.join(root, 'personas', 'persona-v4-fight.json'));
-  const inst = await startServer({ root, env: { WHALE_LOG_FILE: '' }, port: 0, openBrowser: false });
-  try {
-    const applied = await (
-      await fetch(`${inst.url}/api/persona/preset`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: inst.url },
-        body: JSON.stringify({ id: 'persona-v4-fight' }),
-      })
-    ).json();
-    assert.equal(applied.ok, true);
-    const cfg = await (await fetch(`${inst.url}/api/config`)).json();
-    assert.ok(cfg.config.chat.maxBubbles >= 4, '吵架模式要允许多发几条（一句话一条），实际 ' + cfg.config.chat.maxBubbles);
-    assert.ok(cfg.config.chat.maxBubbles <= 8, '别超过 8 条，太多像刷屏');
-  } finally {
-    await inst.close();
-    fs2.rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
-  }
+test('普通消息不会继承上一轮火气', () => {
+  const persona = require('../src/persona');
+  const config = require('../src/config').DEFAULT_CONFIG;
+  const prompt = persona.buildSystem({
+    config: JSON.parse(JSON.stringify(config)),
+    msg: { platform: 'wechat', chatType: 'private', senderName: '主人', text: '帮我看看这个报错', cleanText: '帮我看看这个报错', fight: false },
+  });
+  assert.match(prompt, /本条不是挑衅/);
+  assert.doesNotMatch(prompt, /最大档|往死里骂|脏话随便用/);
 });

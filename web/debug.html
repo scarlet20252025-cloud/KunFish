@@ -70,157 +70,87 @@
   #dirtyTag { font-size:12.5px; color:var(--warn); }
   #saveMsg { font-size:12.5px; }
   [hidden] { display:none !important; }
-  .sticker-categories { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:12px 0; }
-  .sticker-drop { min-height:198px; padding:18px 14px; border:2px dashed rgba(87,214,255,.35); border-radius:14px;
-    background:rgba(2,14,26,.38); display:flex; flex-direction:column; align-items:center; justify-content:center;
-    text-align:center; gap:9px; cursor:pointer; transition:background .15s,border-color .15s; }
-  .sticker-drop:hover,.sticker-drop:focus-visible { border-color:var(--cyan); background:rgba(87,214,255,.08); }
-  .sticker-drop.dragging { border-style:solid; border-color:var(--ok); background:rgba(127,240,192,.13); }
-  .sticker-drop[aria-busy="true"] { opacity:.65; cursor:wait; }
-  .sticker-drop h4 { margin:0; font-size:18px; color:var(--text); }
-  .sticker-drop .sticker-icon { font-size:30px; display:flex; align-items:center; justify-content:center; color:var(--accent, #7dd3fc); height:28px; }
-  .sticker-drop .sticker-note { min-height:32px; overflow-wrap:anywhere; }
-  .sticker-drop .sticker-files { max-width:100%; font-size:11px; color:var(--dim); overflow-wrap:anywhere; }
-  #stkLocation { overflow-wrap:anywhere; }
-  .sticker-rate { display:flex; gap:6px; align-items:center; justify-content:center; color:var(--dim); font-size:12px; cursor:default; }
-  .sticker-rate input { width:70px; padding:6px; text-align:center; }
-  .stk-thumbs { display:flex; gap:4px; flex-wrap:wrap; justify-content:center; min-height:0; }
-  .stk-thumb { width:42px; height:42px; object-fit:cover; border-radius:8px; border:1px solid var(--line); background:rgba(2,14,26,.6); }
-  .stk-thumb-wrap { position:relative; display:inline-block; }
-  .stk-del { position:absolute; top:-6px; right:-6px; width:18px; height:18px; line-height:1; padding:0; border-radius:50%;
-    font-size:12px; background:#7f1d1d; border-color:#fca5a5; color:#fff; }
 
+  /* ---------- 调试台工作台布局 ---------- */
+  body { padding: 0; background: #071018; }
+  .debug-header { max-width: none; margin: 0; padding: 22px clamp(18px, 4vw, 56px) 18px; border-bottom: 1px solid rgba(120,210,255,.12); background: linear-gradient(110deg, rgba(13,63,99,.72), rgba(4,18,31,.82) 58%); }
+  .debug-brand { flex: 1 1 420px; }
+  .debug-kicker, .eyebrow { display: block; color: var(--cyan); font-size: 10px; letter-spacing: .14em; font-weight: 700; }
+  .debug-brand h1 { margin: 5px 0 5px; font-size: clamp(21px, 3vw, 30px); letter-spacing: -.02em; }
+  .debug-brand small { display:block; max-width:620px; line-height:1.6; }
+  .debug-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .debug-actions .debug-link { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; text-decoration:none; font-size:12px; }
+  .debug-main { max-width: 1280px; padding: 24px clamp(18px, 4vw, 56px) 64px; gap: 18px; }
+  .debug-hero { display:flex; align-items:flex-end; justify-content:space-between; gap:20px; padding: 4px 2px 4px; }
+  .debug-hero h2 { margin:7px 0 5px; font-size: clamp(19px, 2.5vw, 27px); }
+  .debug-hero p { margin:0; color:var(--dim); line-height:1.6; font-size:13px; }
+  .hero-links { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+  .hero-links a { padding:8px 10px; border-radius:8px; background:rgba(87,214,255,.08); text-decoration:none; font-size:12px; }
+  .runtime-grid { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px; }
+  .runtime-card, .debug-section, .debug-details { background:rgba(10,36,58,.72); border:1px solid var(--line); border-radius:14px; padding:15px 16px; }
+  .runtime-card h3 { margin:6px 0 10px; font-size:14px; color:var(--text); }
+  .runtime-card table { font-size:12px; }
+  .runtime-card td.k { width:92px; }
+  .section-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin-bottom:10px; }
+  .section-heading h2 { margin:5px 0 0; font-size:16px; color:var(--text); }
+  .section-note { color:var(--dim); font-size:11.5px; }
+  .debug-section table td:first-child { width:70%; }
+  .prompt-form { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px; align-items:end; }
+  .prompt-form label { display:flex; flex-direction:column; gap:5px; color:var(--dim); font-size:12px; }
+  .prompt-form .check-label { flex-direction:row; align-items:center; padding-bottom:8px; }
+  .prompt-form #promptTag { align-self:center; font-size:12px; }
+  .prompt-input { margin:12px 0 8px; min-height:72px; }
+  .debug-details { padding:0; overflow:hidden; }
+  .debug-details > summary { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:14px 16px; cursor:pointer; list-style:none; }
+  .debug-details > summary::-webkit-details-marker { display:none; }
+  .debug-details > summary::after { content:'展开'; color:var(--cyan); font-size:11px; }
+  .debug-details[open] > summary::after { content:'收起'; }
+  .debug-details > summary strong { display:block; margin-top:4px; font-size:14px; }
+  .debug-details > :not(summary) { margin-left:16px; margin-right:16px; }
+  .debug-details > .config-warning { padding:11px 12px; border-radius:8px; background:rgba(255,209,102,.07); }
+  .debug-details #cfgForm { padding-bottom: 8px; }
+  @media (max-width: 900px) { .runtime-grid { grid-template-columns:repeat(2, minmax(0,1fr)); } .prompt-form { grid-template-columns:repeat(2, minmax(0,1fr)); } .debug-hero { align-items:flex-start; flex-direction:column; } .hero-links { justify-content:flex-start; } }
+  @media (max-width: 560px) { .runtime-grid, .prompt-form { grid-template-columns:1fr; } .debug-header { padding:16px 14px; } .debug-main { padding:18px 14px 48px; } .debug-actions { width:100%; } .debug-actions .debug-link { flex:1; text-align:center; } .section-heading, .debug-details > summary { align-items:flex-start; flex-direction:column; } .section-heading .section-note, .debug-details > summary .section-note { align-self:flex-start; } }
 
 </style>
-<script>
-(function () {
-  var KEY = 'wgToken';
-  try { var mm = location.search.match(/[?&]token=([^&]+)/); if (mm) { localStorage.setItem(KEY, decodeURIComponent(mm[1])); } } catch (e) {}
-  fetch('/api/auth/token', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (j) { if (j && j.ok && j.token && !localStorage.getItem(KEY)) localStorage.setItem(KEY, j.token); })
-    .catch(function () {});
-  var origFetch = window.fetch;
-  window.fetch = function (url, opts) {
-    opts = opts || {};
-    var m = (opts.method || 'GET').toUpperCase();
-    if (m !== 'GET' && m !== 'HEAD') {
-      var t = localStorage.getItem(KEY) || '';
-      if (t) {
-        if (opts.headers instanceof Headers) { opts.headers.set('x-bot-token', t); }
-        else { opts.headers = opts.headers || {}; opts.headers['x-bot-token'] = t; }
-      }
-    }
-    return origFetch(url, opts);
-  };
-})();
-</script>
-<link rel="stylesheet" href="/assets/whale.css" />
-<script src="/assets/whale-nav.js"></script>
+
+<link rel="stylesheet" href="/assets/whale.css?v=20261114-0229" />
+<script src="/assets/whale-auth.js?v=20261114-0229"></script>
+<script src="/assets/whale-nav.js?v=20261114-0229"></script>
 </head>
 <body>
-<header>
-  <h1>🧪 鲲鲲调试台</h1>
-  <small>本机可见 · 设置会保存到本机，点保存就生效（桥接设置 5 秒内自动重读，不用重启）</small>
-  <small id="appVersion" title="出问题先看这里：不是最新版就先升级">版本读取中…</small>
-  <span class="spacer"></span>
-  <a href="/">← 回聊天</a>
-  <a href="/persona">人设调教</a>
-  <button id="btnReload">刷新</button>
-  <a href="/slang">🐧 梗知识库</a>
+<header class="debug-header">
+  <div class="debug-brand"><span class="debug-kicker">KUNFISH / CONTROL ROOM</span><h1>鲲鲲运行总览</h1><small>先看状态，再做诊断；人格与模型编辑分别在「人设」「高级」页面完成。</small></div>
+  <div class="debug-actions"><span id="appVersion" title="出问题先看这里：不是最新版就先升级">版本读取中…</span><button id="btnReload">刷新数据</button><a class="debug-link" href="/">回聊天</a><a class="debug-link" href="/persona">人设</a><a class="debug-link" href="/advanced">高级设置</a></div>
 </header>
 
-<main>
-  <div class="card" id="stickerCard">
-    <h2>表情包（实验性）</h2>
-    <div class="row">
-      <label><input type="checkbox" id="stkMaster" disabled /> 实验性表情包总开关</label>
-      <span id="stkMasterState" class="muted" role="status">读取开关中…</span>
+<main class="debug-main">
+  <section class="debug-hero" aria-labelledby="debug-title">
+    <div><span class="eyebrow">LIVE RUNTIME</span><h2 id="debug-title">今天的鲲鲲，运行得怎么样？</h2><p>这里用于观察运行态、开关和故障现场。人格内容请在「人设」页维护，模型和密钥请在「高级」页维护。</p></div>
+    <div class="hero-links"><a href="/persona">调整人设 →</a><a href="/advanced">配置模型 →</a><a href="/logs">查看日志 →</a></div>
+  </section>
+
+  <section class="runtime-grid" aria-label="运行状态">
+    <article class="runtime-card runtime-card-main"><span class="eyebrow">IDENTITY</span><h3>身份 / 主人</h3><table id="tIdentity"><tr><td class="muted">加载中…</td></tr></table></article>
+    <article class="runtime-card"><span class="eyebrow">MODEL</span><h3>当前模型</h3><table id="tModel"><tr><td class="muted">加载中…</td></tr></table></article>
+    <article class="runtime-card"><span class="eyebrow">CHAT</span><h3>聊天规则</h3><table id="tChat"><tr><td class="muted">加载中…</td></tr></table></article>
+    <article class="runtime-card"><span class="eyebrow">GATEWAY</span><h3>网关 / 记忆</h3><table id="tGate"><tr><td class="muted">加载中…</td></tr></table></article>
+  </section>
+
+  <section class="debug-section" id="featCard"><div class="section-heading"><div><span class="eyebrow">CONTROLS</span><h2>功能开关</h2></div><span class="section-note">改完保存；桥接设置 5 秒内自动重读</span></div><table id="tFeatures"><tr><td class="muted">加载中…</td></tr></table></section>
+
+  <section class="debug-section prompt-section"><div class="section-heading"><div><span class="eyebrow">PROMPT LAB</span><h2>提示词试算</h2></div><span class="section-note">用一条假消息检查主人识别和场景规则</span></div>
+    <div class="prompt-form">
+      <label>发送者昵称<input type="text" id="senderName" value="测试用户" /></label><label>微信内部标识<input type="text" id="senderId" value="" placeholder="可空" /></label><label>场景<select id="chatType"><option value="private">私聊</option><option value="group">群聊</option></select></label><label>群名<input type="text" id="chatTitle" value="深海鱼塘" /></label><label class="check-label"><input type="checkbox" id="readLink" /> 读取链接</label><button class="primary" id="btnPrompt">生成提示词</button><span id="promptTag"></span>
     </div>
-    <p class="muted">总开关控制自动选图、上传和测试发送。关闭后停止使用表情包；测试发送会向微信发送真实消息，请先确认接收会话。</p>
-    <div id="stkControls" hidden>
-      <h3 style="font-size:14px">把表情包拖进对应的情绪框</h3>
-      <p class="muted">拖到哪一类，就自动保存到哪一类；也可以点击分类框选择图片。每次最多 5 张，每张不超过 4 兆，支持动图和常见图片。上传不会发送微信消息。</p>
-      <div class="row" id="stkFolderRow" style="margin-bottom:8px">
-        <button type="button" id="stkOpenFolder">打开表情包文件夹</button>
-        <span class="muted">打开后可以直接把 gif 拖进 <code>傲娇</code> / <code>炸毛</code> / <code>其他</code> 这些子文件夹，也可以在里面删文件；放好后自动刷新；旧分类在首次开启时会无覆盖合并。</span>
-        <span id="stkFolderMsg" class="muted" role="status"></span>
-      </div>
-      <div id="stkUploads" class="sticker-categories"></div>
-      <div id="stkUploadResult" class="muted" role="status"></div>
-      <div class="row" style="margin-top:12px">
-        <button id="stkSaveRates" type="button" disabled>保存发送概率</button>
-        <span id="stkRatesStatus" class="muted" role="status">正在读取发送概率…</span>
-      </div>
-      <p class="muted">每个分类框下方可直接调整百分比，填 10 就是百分之十。私聊、群聊都按这个概率发，只要总开关开着；不设发送间隔，也不限制手动测试。</p>
-      <h3 style="font-size:14px">可选：真实消息测试</h3>
-      <p class="muted">测试会发送真实微信消息，并可能短暂切换窗口，完成后还原。请先清空输入框；无法核对目标会话时不会发送，排队不代表送达。</p>
-      <div class="row">
-        <label>情绪 <select id="stkEmotion"></select></label>
-        <label>接收会话 <input type="text" id="stkChat" value="文件传输助手" style="min-width:180px" /></label>
-        <button id="stkSend" type="button">排队测试发送</button>
-      </div>
-      <div id="stkTestResult" class="muted" role="status"></div>
-      <div id="stkStatus" class="muted" role="status"></div>
-      <div id="stkJobs" class="muted" aria-live="polite"></div>
-      <details class="muted"><summary>查看图片保存位置</summary><div id="stkLocation"></div></details>
-    </div>
-  </div>
+    <textarea id="msgText" class="prompt-input">在吗</textarea><div class="copybar"><button id="btnCopy">复制结果</button><span class="muted" id="promptLen"></span></div><pre id="promptOut">（还没生成）</pre>
+  </section>
 
-  <div class="card" id="cfgCard">
-    <h2>全部设置（每一项都能改，改完点“保存修改”）</h2>
-    <p class="muted">这里保存的内容会写回本机配置文件，并且立刻生效，不用重启（只有「服务 / 网页」里的地址、端口要重启）。<br>
-      网页「⚙️ 设置」里保存过的几项（模型服务、接口密钥、温度、群聊开关、称呼）会优先使用 —— 在这里改到它们时，保存会顺手把网页设置里那一项清掉，所以改哪项、哪项就生效。</p>
-    <div id="cfgForm"><p class="muted">加载中…</p></div>
-    <div class="savebar">
-      <button class="primary" id="btnSave" disabled>保存修改</button>
-      <button id="btnRevert" disabled>撤销未保存的改动</button>
-      <button id="btnFetch">重新读取设置</button>
-      <span id="dirtyTag"></span>
-      <span class="spacer"></span>
-      <span id="saveMsg"></span>
-    </div>
-  </div>
+  <details class="debug-details" id="cfgCard"><summary><span><span class="eyebrow">RAW CONFIG</span><strong>高级原始配置</strong></span><span class="section-note">通常不需要在这里改；人格和模型请用专用页面</span></summary>
+    <p class="muted config-warning">这是底层配置查看和应急入口。重复的人格字段已从这里隐藏；需要修改人格请去 <a href="/persona">人设调教</a>，修改模型请去 <a href="/advanced">高级设置</a>。</p><div id="cfgForm"><p class="muted">加载中…</p></div><div class="savebar"><button class="primary" id="btnSave" disabled>保存底层配置</button><button id="btnRevert" disabled>撤销未保存改动</button><button id="btnFetch">重新读取</button><span id="dirtyTag"></span><span class="spacer"></span><span id="saveMsg"></span></div>
+  </details>
 
-  <div class="grid">
-    <div class="card"><h2>身份 / 主人</h2><table id="tIdentity"><tr><td class="muted">加载中…</td></tr></table></div>
-    <div class="card"><h2>模型 / 生成参数</h2><table id="tModel"></table></div>
-    <div class="card"><h2>聊天规则</h2><table id="tChat"></table></div>
-    <div class="card"><h2>网关 / 记忆</h2><table id="tGate"></table></div>
-  </div>
-
-  <div class="card" id="featCard">
-    <h2>功能开关（新功能都在这里，可开可关）</h2>
-    <p class="muted">表情包总开关在页面顶部。其他功能开关列在这里；改动会保存，重启也还在。群聊相关的两个开关要重启桥接/服务才完全生效。</p>
-    <table id="tFeatures"><tr><td class="muted">加载中…</td></tr></table>
-  </div>
-
-  <div class="card">
-    <h2>提示词预览（她真正发给模型的东西）</h2>
-    <p class="muted">输入一个发送者和一句话，就能看到这次会拼出来的系统提示词；用它确认「主人段」「链接段」「群聊规则」有没有生效。</p>
-    <div class="row">
-      <label>发送者昵称 <input type="text" id="senderName" value="测试用户" /></label>
-      <label>微信内部标识（可空） <input type="text" id="senderId" value="" style="min-width:200px" /></label>
-      <label>场景
-        <select id="chatType">
-          <option value="private">私聊</option>
-          <option value="group">群聊</option>
-        </select>
-      </label>
-      <label>群名 <input type="text" id="chatTitle" value="深海鱼塘" /></label>
-      <label><input type="checkbox" id="readLink" /> 顺带读链接（慢）</label>
-      <button id="btnPrompt">生成提示词</button>
-      <span id="promptTag"></span>
-    </div>
-    <div class="row"><textarea id="msgText">在吗</textarea></div>
-    <div class="copybar"><button id="btnCopy">复制提示词</button><span class="muted" id="promptLen"></span></div>
-    <pre id="promptOut">（还没生成）</pre>
-  </div>
-
-  <div class="card">
-    <h2>会话与记忆</h2>
-    <p class="muted">这里能看到每个聊天记住的称呼、笔记和最近几条消息；「忘掉这个聊天」只清这一个会话。</p>
-    <div id="sessions"><p class="muted">加载中…</p></div>
-  </div>
+  <details class="debug-details"><summary><span><span class="eyebrow">MEMORY</span><strong>会话与记忆</strong></span><span class="section-note">按会话查看或清理记忆</span></summary><div id="sessions"><p class="muted">加载中…</p></div></details>
 </main>
 
 <script>
@@ -329,17 +259,7 @@ const META = {
   'websearch.enabled': ['允许联网搜索', ''],
   'websearch.city': ['常用城市', '例如上海；用于天气和本地消息查询'],
   'websearch.timeoutMs': ['搜索超时（毫秒）', ''],
-  sticker: ['表情包设置', '实验性总开关在页面顶部；下面只调整选图和发送规则'],
-  'sticker.dir': ['表情包保存位置', '通常无需修改；可在页面顶部按情绪拖入图片'],
-  'sticker.chances': ['各类情绪的发送概率', '填 0 到 1，例如 0.1 表示一成概率；炸毛也不是必发'],
-  'sticker.chances.angry': ['炸毛时的发送概率', ''],
-  'sticker.chances.cute': ['傲娇时的发送概率', ''],
-  'sticker.chances.other': ['其他情况下的发送概率', ''],
-  'sticker.genericChance': ['未单独配置情绪时的概率', '只有某类情绪未设置独立概率时才使用'],
-  'sticker.cooldownMinutes': ['两次表情最少间隔（分钟）', '同一个会话的普通自动发送冷却时间'],
-  'sticker.onlyGroup': ['只在群聊里自动发表情', '关闭后也可用于私聊'],
-  'sticker.testChat': ['默认测试接收会话', '通常使用文件传输助手'],
-  features: ['功能开关', '表情包总开关在页面顶部；其他功能也可在下方功能开关区调整'],
+  features: ['功能开关', '其他功能可以在这里调整'],
   'features.groupAddressGuard': ['群聊分清说话对象', ''],
   'features.fightQuoteCheck': ['还嘴前核对对方原话', ''],
   'features.mediaCleanup': ['自动清理媒体缓存', ''],
@@ -363,8 +283,13 @@ const META = {
 const SECRET = new Set(['deepseek.apiKey', 'vision.apiKey', 'voice.apiKey', 'gateway.wechat.inboundToken', 'gateway.douyin.inboundToken']);
 const JSON_FIELDS = new Set(['gateway.wechat.outboundHeaders', 'gateway.douyin.outboundHeaders']);
 const SKIP_TOP = new Set(['paths', 'env', 'root', 'configExists']);
+const HIDDEN_DEBUG_FIELDS = new Set([
+  'vision.apiKey', 'vision.baseUrl', 'vision.model', 'vision.timeoutMs',
+  'persona.name', 'persona.aliases', 'persona.age', 'persona.job', 'persona.ownerName',
+  'persona.master.names', 'persona.master.wxids', 'persona.appearance', 'persona.personality', 'persona.background',
+]);
 
-const ORDER = ['provider', 'server', 'log', 'deepseek', 'persona', 'chat', 'group', 'wechat', 'digest', 'sticker', 'websearch', 'links', 'share', 'care', 'memory', 'features', 'storage', 'admin', 'vision', 'voice', 'gateway'];
+const ORDER = ['provider', 'server', 'log', 'deepseek', 'persona', 'chat', 'group', 'wechat', 'digest', 'websearch', 'links', 'share', 'care', 'memory', 'features', 'storage', 'admin', 'vision', 'voice', 'gateway'];
 const SECTION_TITLES = {
   server: '服务 / 网页（改地址、端口要重启）',
   log: '日志',
@@ -383,7 +308,6 @@ const SECTION_TITLES = {
   voice: '语音转文字',
   gateway: '外部消息接入（一般不用）',
   websearch: '联网搜索',
-  sticker: '表情包设置',
   features: '功能开关',
   storage: '存储与清理',
 };
@@ -438,7 +362,8 @@ function fieldsHtml(obj, prefix) {
   for (const [k, v] of Object.entries(obj)) {
     if (k.startsWith('_')) continue;
     const path = prefix ? prefix + '.' + k : k;
-    if (['wechat.gameWhitelist', 'wechat.awayNotice', 'wechat.returnNotice', 'wechat.queuedMaxAgeSec', 'wechat.queuedMaxChats', 'wechat.digestMinutes', 'features.digest', 'digest.enabled', 'features.stickers', 'sticker.enabled', 'sticker.maxSide', 'sticker.chances', 'sticker.genericChance', 'sticker.onlyGroup', 'sticker.cooldownMinutes'].includes(path)) continue; // 总闸只在顶部，隐藏旧版无效选项。
+    if (['wechat.gameWhitelist', 'wechat.awayNotice', 'wechat.returnNotice', 'wechat.queuedMaxAgeSec', 'wechat.queuedMaxChats', 'wechat.digestMinutes', 'features.digest', 'digest.enabled'].includes(path)) continue; // 隐藏服务端内部字段。
+    if (HIDDEN_DEBUG_FIELDS.has(path)) continue; // 人设和视觉模型统一在专用页面维护。
     if (isPlainObject(v) && !JSON_FIELDS.has(path)) subs.push(subHtml(path, v));
     else flat.push(fieldHtml(path, v));
   }
@@ -447,7 +372,7 @@ function fieldsHtml(obj, prefix) {
 
 function subHtml(path, obj) {
   const m = META[path];
-  return '<div class="sub"><h4>' + esc(m ? m[0] : '其他设置分组') + '</h4>' + fieldsHtml(obj, path) + '</div>';
+  return '<div class="sub"><h4>' + esc(m ? m[0] : path) + '</h4>' + fieldsHtml(obj, path) + '</div>';
 }
 
 function renderForm(config) {
@@ -458,17 +383,17 @@ function renderForm(config) {
   let html = '';
   const scalars = [];
   for (const k of keys) {
-    if (k === 'provider') continue;
+    if (k === 'provider' || k === 'deepseek' || k === 'persona') continue;
     const v = config[k];
     if (isPlainObject(v)) {
-      html += '<div class="sec"><h3>' + esc(SECTION_TITLES[k] || '其他设置') + '</h3>' +
+      html += '<div class="sec"><h3>' + esc(SECTION_TITLES[k] || k) + '</h3>' +
         (META[k] ? '<p class="secHint">' + esc(META[k][1]) + '</p>' : '') + fieldsHtml(v, k) + '</div>';
     } else {
       scalars.push(fieldHtml(k, v));
     }
   }
   const basics = [];
-  if ('provider' in config) basics.push(fieldHtml('provider', config.provider));
+  if ('provider' in config && !('deepseek' in config)) basics.push(fieldHtml('provider', config.provider));
   if (basics.length || scalars.length) {
     html = '<div class="sec"><h3>模型服务</h3><p class="secHint">换服务商后，地址和模型名留空就会用该服务商的预设值</p><div class="fields">' +
       basics.concat(scalars).join('') + '</div></div>' + html;
@@ -543,438 +468,9 @@ function wireForm() {
 }
 
 
-const STICKER_EMOTIONS = [['cute', '傲娇'], ['angry', '炸毛'], ['other', '其他']];
-// 让用户一眼看到自己跑的是哪一版：旧版本的 bug 不用再排查
-async function showAppVersion() {
-  const el = $('appVersion');
-  if (!el) return;
-  try {
-    const r = await fetch('/api/status');
-    const d = await r.json();
-    const v = (d && (d.version || (d.config && d.config.version))) || '';
-    el.textContent = v ? '当前版本 ' + v : '版本未知';
-  } catch {
-    el.textContent = '版本读取失败';
-  }
-}
-
-const STICKER_JOB_LABELS = { queued: '排队中', sending: '尝试发送中', reserved: '等待文字回复完成', confirmed: '已确认发出', unconfirmed: '已尝试，未确认送达', failed: '发送失败', cancelled: '已取消' };
-let STICKERS_ENABLED = false;
-let STICKER_UI_BOUND = false;
-let STICKER_CHAT_INITIALIZED = false;
-let STICKER_STATUS_REQUEST = 0;
-let STICKER_POLL = null;
-const STICKER_UPLOAD_BUSY = new Set();
-let STICKER_UPLOAD_EPOCH = 0;
-// 内联 SVG 图标：老系统没有彩色 emoji 字体，之前会显示成空白方块
-const STICKER_ICONS = {
-  other: '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8.6" cy="9.6" r="1.15" fill="currentColor"/><circle cx="15.4" cy="9.6" r="1.15" fill="currentColor"/><path d="M7.6 14.2c1.2 1.7 2.7 2.5 4.4 2.5s3.2-.8 4.4-2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-  angry: '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.6 7.4l3.4 1.8M17.4 7.4l-3.4 1.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8.7" cy="11.4" r="1.1" fill="currentColor"/><circle cx="15.3" cy="11.4" r="1.1" fill="currentColor"/><path d="M8.4 17c1-.9 2.2-1.3 3.6-1.3s2.6.4 3.6 1.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-  cute: '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M12 20.5s-7-4.1-7-9.2a4.1 4.1 0 017-2.9 4.1 4.1 0 017 2.9c0 5.1-7 9.2-7 9.2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="9.6" cy="10.2" r=".95" fill="currentColor"/><circle cx="14.4" cy="10.2" r=".95" fill="currentColor"/></svg>',
-};
-
-const STICKER_RATE_DEFAULTS = {cute:0.25,angry:0.25,other:0.25};
-let STICKER_RATES_DIRTY = false;
-let STICKER_RATES_SAVING = false;
-let STICKER_RATES_READY = false;
-let STICKER_RATE_EDIT = 0;
-let STICKER_RATE_REQUEST = 0;
-
-function setStickerEnabled(enabled) {
-  if (STICKERS_ENABLED !== Boolean(enabled)) STICKER_UPLOAD_EPOCH += 1;
-  STICKERS_ENABLED = Boolean(enabled);
-  $('stkMaster').checked = STICKERS_ENABLED;
-  $('stkControls').hidden = !STICKERS_ENABLED;
-  $('stkMasterState').textContent = STICKERS_ENABLED ? '已开启（实验性）' : '已关闭';
-  if (!STICKERS_ENABLED) {
-    STICKER_STATUS_REQUEST += 1;
-    if (STICKER_POLL !== null) clearInterval(STICKER_POLL);
-    STICKER_POLL = null;
-  } else if (STICKER_POLL === null) {
-    STICKER_POLL = setInterval(() => loadStickers(), 3000);
-  }
-}
-
-function stickerFileBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
-    reader.onerror = () => reject(new Error('读取图片失败：' + file.name));
-    reader.onabort = () => reject(new Error('读取图片已取消'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function stickerMessage(error, fallback = '操作未完成，请检查鲲鲲服务和微信状态。') {
+function friendlyError(error, fallback = '操作未完成，请重试。') {
   const text = String(error && error.message ? error.message : error || '');
-  const translations = [
-    [/draft|attachment.*uncertain|transport action is uncertain/i, '输入框可能留有未发送的附件。请手动清空后再试；仍无法确认时，请清空后重启桥接，勿重复发送。'],
-    [/do not retry/i, '发送结果尚未确认，请先手动检查微信，不要重复发送。'],
-    [/account|canonical|aliases|contact|binding|bind the verified/i, '无法确认当前微信账号或目标会话。请先选择正确账号，并打开目标会话；无法确认时不会发送。'],
-    [/foreground|focus|exact target|input contains|activity gate/i, '请手动打开目标微信会话，保持前台、清空并聚焦输入框；游戏或全屏时会跳过。'],
-    [/generation|disabled|expired|cancelled/i, '表情包已关闭、任务过期或开关发生变化，本次操作已取消。'],
-    [/database|outgoing media|confirmation|delivery is ambiguous/i, '未取得明确的发送记录，不能确认消息已发出，请勿重复点击发送。'],
-    [/path|image|directory|file changed|file is|file must|reparse|unsupported/i, '图片无法使用，请重新上传有效图片，并确认没有移动或删除它。'],
-    [/job.*claimed|job.*missing|identity did not match/i, '发送任务已失效或已被处理，本次没有重复发送。'],
-    [/UIA|safety checks|window driver|transport.*unavailable/i, '当前微信窗口暂不支持安全发送，已跳过本次操作。'],
-    [/Failed to fetch|fetch failed|NetworkError|network|timeout/i, '连接失败，请确认鲲鲲服务正在运行后重试。'],
-  ];
-  for (const [pattern, chinese] of translations) if (pattern.test(text)) return chinese;
   return text && !/[a-z]{3}/i.test(text) ? text : fallback;
-}
-
-async function uploadStickers(emotion, input, button, droppedFiles = null) {
-  const result = $('stkUploadResult');
-  const note = $('stkUploadState-' + emotion);
-  const zone = $('stkDrop-' + emotion);
-  const label = (STICKER_EMOTIONS.find(([key]) => key === emotion) || ['', '该分类'])[1];
-  const show = (message) => { result.textContent = message; if (note) note.textContent = message; };
-  if (!STICKERS_ENABLED) { show('请先开启表情包总开关。'); return; }
-  if (STICKER_UPLOAD_BUSY.has(emotion)) { show('这一类正在上传，请稍候。'); return; }
-  const selected = Array.from(droppedFiles === null ? (input.files || []) : droppedFiles);
-  if (!selected.length || selected.length > 5) { show('请选择或拖入 1～5 张图片。'); return; }
-  if (selected.some((file) => !/\.(gif|png|jpe?g|webp)$/i.test(file.name) || file.size <= 0 || file.size > 4 * 1024 * 1024)) {
-    show('上传未开始：只支持动图和常见图片，每张必须非空且不超过 4 兆。'); return;
-  }
-  const epoch = STICKER_UPLOAD_EPOCH;
-  STICKER_UPLOAD_BUSY.add(emotion);
-  button.disabled = true;
-  if (zone) zone.setAttribute('aria-busy', 'true');
-  show('正在上传到「' + label + '」（不会发送消息）…');
-  try {
-    const files = await Promise.all(selected.map(async (file) => ({ name: file.name, data: await stickerFileBase64(file) })));
-    if (!STICKERS_ENABLED || epoch !== STICKER_UPLOAD_EPOCH) throw new Error('总开关已变化，上传已取消');
-    const response = await fetch('/api/stickers/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emotion, files }) });
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.error || '上传失败');
-    show('「' + label + '」已保存 ' + (data.uploaded || []).length + ' 张图片，未发送微信消息。');
-    input.value = '';
-    await loadStickers();
-  } catch (error) { show('上传失败：' + stickerMessage(error, '图片上传未完成，请重新选择后再试。')); }
-  finally {
-    STICKER_UPLOAD_BUSY.delete(emotion);
-    button.disabled = false;
-    input.value = '';
-    if (zone) zone.setAttribute('aria-busy', 'false');
-  }
-}
-
-function stickerRatesEdited() {
-  STICKER_RATES_DIRTY = true;
-  STICKER_RATE_EDIT += 1;
-  $('stkSaveRates').disabled = STICKER_RATES_SAVING || !STICKER_RATES_READY;
-  $('stkRatesStatus').textContent = '概率已修改，点「保存发送概率」后生效。';
-}
-
-function applyStickerRates(config) {
-  const cfg = config && config.sticker || {};
-  for (const [key] of STICKER_EMOTIONS) {
-    const raw = Number(cfg.chances && cfg.chances[key] !== undefined ? cfg.chances[key]
-      : (key === 'other' && cfg.genericChance !== undefined ? cfg.genericChance : STICKER_RATE_DEFAULTS[key]));
-    $('stkChance-' + key).value = String(Number((Math.min(1, Math.max(0, Number.isFinite(raw) ? raw : 0)) * 100).toFixed(2)));
-    $('stkChance-' + key).disabled = false;
-  }
-  STICKER_RATES_READY = true;
-}
-
-async function loadStickerRates() {
-  if (!STICKERS_ENABLED || STICKER_RATES_DIRTY) return;
-  const request = ++STICKER_RATE_REQUEST;
-  const epoch = STICKER_UPLOAD_EPOCH;
-  try {
-    const response = await fetch('/api/config');
-    const data = await response.json();
-    if (!STICKERS_ENABLED || STICKER_RATES_DIRTY || request !== STICKER_RATE_REQUEST || epoch !== STICKER_UPLOAD_EPOCH) return;
-    if (!response.ok || !data.ok) throw new Error(data.error || '读取概率失败');
-    applyStickerRates(data.config);
-    $('stkSaveRates').disabled = true;
-    $('stkRatesStatus').textContent = '当前概率已显示在各分类下方，修改后请保存。';
-  } catch (error) {
-    if (request === STICKER_RATE_REQUEST && STICKERS_ENABLED) $('stkRatesStatus').textContent = '读取概率失败：' + stickerMessage(error);
-  }
-}
-
-async function saveStickerRates() {
-  if (!STICKERS_ENABLED || !STICKER_RATES_READY || STICKER_RATES_SAVING || !STICKER_RATES_DIRTY) return;
-  const patch = {};
-  for (const [key, label] of STICKER_EMOTIONS) {
-    const raw = String($('stkChance-' + key).value).trim();
-    const percent = Number(raw);
-    if (!raw || !Number.isFinite(percent) || percent < 0 || percent > 100) {
-      $('stkRatesStatus').textContent = '「' + label + '」的概率请填零到一百之间的数字。'; return;
-    }
-    patch['sticker.chances.' + key] = Number((percent / 100).toFixed(6));
-  }
-  const edit = STICKER_RATE_EDIT;
-  STICKER_RATES_SAVING = true;
-  $('stkSaveRates').disabled = true;
-  $('stkRatesStatus').textContent = '正在保存发送概率…';
-  try {
-    const response = await fetch('/api/config', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({patch})});
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.error || '保存失败');
-    if (edit === STICKER_RATE_EDIT) {
-      STICKER_RATES_DIRTY = false;
-      if (data.config) applyStickerRates(data.config);
-      $('stkRatesStatus').textContent = '发送概率已保存，立即生效。';
-    } else $('stkRatesStatus').textContent = '已保存刚才提交的设置；你后续输入的修改还未保存。';
-  } catch (error) { $('stkRatesStatus').textContent = '保存概率失败：' + stickerMessage(error); }
-  finally { STICKER_RATES_SAVING = false; $('stkSaveRates').disabled = !STICKER_RATES_DIRTY; }
-}
-
-async function deleteSticker(emotion, file) {
-  if (!STICKERS_ENABLED) return;
-  if (!confirm('删掉这张表情包？\n' + file)) return;
-  const msg = $('stkFolderMsg');
-  try {
-    const r = await fetch('/api/stickers/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emotion, name: file }) });
-    const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || '删除失败');
-    msg.textContent = '已删除：' + file;
-    await loadStickers();
-  } catch (e) {
-    msg.textContent = '删除失败：' + stickerMessage(e);
-  }
-}
-
-async function openStickerFolder() {
-  const msg = $('stkFolderMsg');
-  try {
-    const r = await fetch('/api/stickers/open-folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || '打不开');
-    msg.textContent = '已打开：' + d.dir;
-  } catch (e) {
-    msg.textContent = '打开文件夹失败：' + stickerMessage(e);
-  }
-}
-
-async function queueStickerTest() {
-  const result = $('stkTestResult');
-  if (!STICKERS_ENABLED) { result.textContent = '请先开启表情包总开关。'; return; }
-  const chat = $('stkChat').value.trim();
-  if (!chat) { result.textContent = '请填写明确的接收会话，未排队。'; return; }
-  $('stkSend').disabled = true;
-  result.textContent = '正在申请排队…';
-  try {
-    const response = await fetch('/api/stickers/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emotion: $('stkEmotion').value, chat }) });
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.error || '排队失败');
-    result.textContent = '已排队（不代表已发送或送达），接收会话：' + chat + '。下方会更新处理结果。';
-    await loadStickers();
-  } catch (error) { result.textContent = '排队失败：' + stickerMessage(error); }
-  finally { $('stkSend').disabled = false; }
-}
-
-function bindStickerUi() {
-  if (STICKER_UI_BOUND) return;
-  STICKER_UI_BOUND = true;
-  for (const [key, label] of STICKER_EMOTIONS) {
-    const option = document.createElement('option');
-    option.value = key;
-    option.textContent = label;
-    option.id = 'stkOption-' + key;
-    $('stkEmotion').appendChild(option);
-    const zone = document.createElement('div');
-    zone.id = 'stkDrop-' + key;
-    zone.className = 'sticker-drop';
-    zone.tabIndex = 0;
-    zone.setAttribute('role', 'button');
-    zone.setAttribute('aria-label', '拖入或选择' + label + '表情包');
-    zone.setAttribute('aria-busy', 'false');
-    const icon = document.createElement('span');
-    icon.className = 'sticker-icon';
-    icon.innerHTML = STICKER_ICONS[key] || STICKER_ICONS.other;
-    icon.setAttribute('aria-hidden', 'true');
-    zone.appendChild(icon);
-    const title = document.createElement('h4');
-    title.textContent = label;
-    zone.appendChild(title);
-    if (key === 'other') {
-      const advice = document.createElement('span');
-      advice.id = 'stkOtherHint'; advice.className = 'muted';
-      advice.textContent = '（此为绝大部分情绪，建议多加表情包）';
-      title.appendChild(advice);
-    }
-    const hint = document.createElement('div');
-    hint.className = 'muted';
-    hint.textContent = '把图片拖到这里，松手自动保存';
-    zone.appendChild(hint);
-    const count = document.createElement('span');
-    count.id = 'stkCount-' + key;
-    count.className = 'muted';
-    count.textContent = '已保存 0 张';
-    zone.appendChild(count);
-    const rateLabel = document.createElement('label');
-    rateLabel.className = 'sticker-rate';
-    const rateTitle = document.createElement('span'); rateTitle.textContent = '自动发送概率';
-    rateLabel.appendChild(rateTitle);
-    const rate = document.createElement('input');
-    rate.id = 'stkChance-' + key;
-    rate.type = 'number'; rate.min = '0'; rate.max = '100'; rate.step = '0.1';
-    rate.value = String(STICKER_RATE_DEFAULTS[key] * 100); rate.disabled = true;
-    rate.setAttribute('aria-label', label + '时自动发送的百分比');
-    rate.addEventListener('input', stickerRatesEdited);
-    rateLabel.appendChild(rate);
-    const unit = document.createElement('span'); unit.textContent = '%'; rateLabel.appendChild(unit);
-    zone.appendChild(rateLabel);
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.id = 'stkUpload-' + key;
-    input.hidden = true;
-    input.multiple = true;
-    input.accept = '.gif,.png,.jpg,.jpeg,.webp,image/gif,image/png,image/jpeg,image/webp';
-    zone.appendChild(input);
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.id = 'stkUploadButton-' + key;
-    button.textContent = '选择图片';
-    const chooseFiles = () => { if (STICKERS_ENABLED && !STICKER_UPLOAD_BUSY.has(key)) input.click(); };
-    button.addEventListener('click', (event) => { event.stopPropagation(); chooseFiles(); });
-    zone.addEventListener('click', (event) => { if ([zone,title,hint,icon,count].includes(event.target)) chooseFiles(); });
-    zone.addEventListener('keydown', (event) => {
-      if (event.target === zone && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); chooseFiles(); }
-    });
-    input.addEventListener('change', () => uploadStickers(key, input, button));
-    zone.appendChild(button);
-    const note = document.createElement('div');
-    note.id = 'stkUploadState-' + key;
-    note.className = 'muted sticker-note';
-    note.setAttribute('role', 'status');
-    zone.appendChild(note);
-    const thumbs = document.createElement('div');
-    thumbs.id = 'stkThumbs-' + key;
-    thumbs.className = 'stk-thumbs';
-    zone.appendChild(thumbs);
-    const names = document.createElement('div');
-    names.id = 'stkFiles-' + key;
-    names.className = 'sticker-files';
-    zone.appendChild(names);
-    let dragDepth = 0;
-    for (const name of ['dragenter', 'dragover']) zone.addEventListener(name, (event) => {
-      event.preventDefault(); event.stopPropagation();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = STICKERS_ENABLED && !STICKER_UPLOAD_BUSY.has(key) ? 'copy' : 'none';
-      if (STICKERS_ENABLED && !STICKER_UPLOAD_BUSY.has(key)) {
-        if (name === 'dragenter') dragDepth += 1;
-        zone.classList.add('dragging');
-      }
-    });
-    zone.addEventListener('dragleave', (event) => {
-      event.preventDefault(); event.stopPropagation();
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (!dragDepth) zone.classList.remove('dragging');
-    });
-    zone.addEventListener('drop', (event) => {
-      event.preventDefault(); event.stopPropagation();
-      dragDepth = 0; zone.classList.remove('dragging');
-      const transfer = event.dataTransfer;
-      if (Array.from(transfer && transfer.items || []).some((item) => {
-        const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
-        return entry && entry.isDirectory;
-      })) { note.textContent = '请拖入图片文件，不要拖入文件夹。'; return; }
-      return uploadStickers(key, input, button, transfer && transfer.files || []);
-    });
-    $('stkUploads').appendChild(zone);
-  }
-  // Prevent a file dropped outside a category from navigating away from the console.
-  for (const eventName of ['dragover', 'drop']) window.addEventListener(eventName, (event) => {
-    if (Array.from(event.dataTransfer && event.dataTransfer.types || []).includes('Files')) {
-      event.preventDefault();
-      if (eventName === 'drop') $('stkUploadResult').textContent = STICKERS_ENABLED ? '请把图片拖到上面的对应情绪框内。' : '请先开启表情包总开关。';
-    }
-  });
-  $('stkSaveRates').addEventListener('click', saveStickerRates);
-  $('stkOpenFolder').addEventListener('click', openStickerFolder);
-  $('stkChat').addEventListener('input', () => { STICKER_CHAT_INITIALIZED = true; });
-  $('stkSend').addEventListener('click', queueStickerTest);
-  $('stkMaster').addEventListener('change', async () => {
-    const before = STICKERS_ENABLED;
-    const next = $('stkMaster').checked;
-    $('stkMaster').disabled = true;
-    $('stkMasterState').textContent = '保存开关中…';
-    try {
-      const response = await fetch('/api/features', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'stickers', value: next }) });
-      const data = await response.json();
-      if (!response.ok || !data.ok) throw new Error(data.error || '保存失败');
-      setStickerEnabled(typeof data.value === 'boolean' ? data.value : next);
-      await loadStickers();
-      await loadStickerRates();
-    } catch (error) {
-      setStickerEnabled(before);
-      $('stkMasterState').textContent = '开关保存失败：' + stickerMessage(error);
-    } finally { $('stkMaster').disabled = false; }
-  });
-}
-
-async function loadStickers() {
-  if (!STICKERS_ENABLED) return;
-  const request = ++STICKER_STATUS_REQUEST;
-  try {
-    const response = await fetch('/api/stickers/status');
-    if (request !== STICKER_STATUS_REQUEST || !STICKERS_ENABLED) return;
-    if (response.status === 404) { setStickerEnabled(false); return; }
-    const data = await response.json();
-    if (request !== STICKER_STATUS_REQUEST || !STICKERS_ENABLED) return;
-    if (!response.ok || !data.ok) throw new Error(data.error || '读取状态失败');
-    if (!STICKER_CHAT_INITIALIZED) {
-      $('stkChat').value = data.testChat || '文件传输助手';
-      STICKER_CHAT_INITIALIZED = true;
-    }
-    const emotions = Array.isArray(data.emotions) ? data.emotions : [];
-    const lines = [];
-    for (const [key, label] of STICKER_EMOTIONS) {
-      const found = emotions.find((emotion) => emotion.key === key);
-      const count = found ? (Number.isFinite(found.count) ? found.count : (found.files || []).length) : 0;
-      $('stkOption-' + key).textContent = label + '（' + count + ' 张）';
-      $('stkCount-' + key).textContent = '已保存 ' + count + ' 张';
-      const thumbBox = $('stkThumbs-' + key);
-      if (thumbBox) {
-        thumbBox.replaceChildren();
-        for (const item of (found && found.items ? found.items : (found && found.files || []).map((name) => ({name, id:name})))) {
-          const file = item.name; const fileId = item.id;
-          const wrap = document.createElement('span');
-          wrap.className = 'stk-thumb-wrap';
-          const img = document.createElement('img');
-          img.className = 'stk-thumb';
-          img.loading = 'lazy';
-          img.alt = file;
-          img.title = file + '（点击删除请按右上角 ×）';
-          img.src = '/api/stickers/image?emotion=' + encodeURIComponent(key) + '&name=' + encodeURIComponent(fileId);
-          wrap.appendChild(img);
-          const del = document.createElement('button');
-          del.type = 'button';
-          del.className = 'stk-del';
-          del.id = 'stkDelete-' + key + '-' + fileId;
-          del.textContent = '×';
-          del.title = '删掉这张：' + file;
-          del.setAttribute('aria-label', '删掉这张表情包 ' + file);
-          del.addEventListener('click', (event) => { event.stopPropagation(); deleteSticker(key, fileId); });
-          wrap.appendChild(del);
-          thumbBox.appendChild(wrap);
-        }
-      }
-      const shots = (found && found.files) ? found.files.length : 0;
-      $('stkFiles-' + key).textContent = shots === 1
-        ? '只有 1 张，她会一直发这一张；建议再拖几张进来换着发。'
-        : (shots > 1
-          ? '这一类共 ' + shots + ' 张，随机换着发（刚发过的会先跳过）。'
-          : (count ? '图片已保存到这一类。' : '还没有图片，拖进来即可添加。'));
-      lines.push(label + '：' + count + ' 张');
-    }
-    $('stkStatus').textContent = lines.join(' ／ ') + ' ｜ 待处理 ' + (data.pending || 0) + ' 项';
-    $('stkLocation').textContent = data.dir || '尚未读取到保存位置';
-    if (data.migration && data.migration.errors && data.migration.errors.length) {
-      $('stkFolderMsg').textContent = '部分旧图未能合并，原图已保留：' + data.migration.errors.join('；');
-    }
-    $('stkJobs').replaceChildren();
-    for (const job of Array.isArray(data.jobs) ? data.jobs : []) {
-      const line = document.createElement('div');
-      line.textContent = (STICKER_JOB_LABELS[job.status] || '待检查的任务') + ' ｜ ' + String(job.filename || '') + ' → ' + String(job.chat || '') + (job.error ? ' ｜ ' + stickerMessage(job.error) : '');
-      $('stkJobs').appendChild(line);
-    }
-  } catch (error) {
-    if (request === STICKER_STATUS_REQUEST && STICKERS_ENABLED) $('stkStatus').textContent = '状态更新失败：' + stickerMessage(error);
-  }
 }
 
 async function loadFeatures() {
@@ -984,11 +480,7 @@ async function loadFeatures() {
     if (!d.ok) throw new Error(d.error || '读取失败');
     host.innerHTML = '';
     for (const f of d.features) {
-      if (f.key === 'stickers') {
-        setStickerEnabled(f.value);
-        $('stkMaster').disabled = false;
-        continue;
-      }
+
       const tr = document.createElement('tr');
       const td1 = document.createElement('td');
       const label = document.createElement('strong');
@@ -1017,7 +509,7 @@ async function loadFeatures() {
           desc.dataset.saved = '1';
         } catch (e) {
           box.checked = !box.checked;
-          alert('保存失败：' + stickerMessage(e));
+          alert('保存失败：' + friendlyError(e));
         } finally {
           box.disabled = false;
           for (const control of (box.digestControls || [])) control.disabled = !box.checked;
@@ -1065,11 +557,8 @@ async function loadFeatures() {
       tr.appendChild(td2);
       host.appendChild(tr);
     }
-    await loadStickers();
-    await loadStickerRates();
   } catch (e) {
-    host.innerHTML = '<tr><td class="bad">读取失败：' + esc(stickerMessage(e)) + '</td></tr>';
-    $('stkMasterState').textContent = '开关状态读取失败，请刷新重试。';
+    host.innerHTML = '<tr><td class="bad">读取失败：' + esc(friendlyError(e)) + '</td></tr>';
   }
 }
 
@@ -1080,7 +569,7 @@ async function loadConfig() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     d = await r.json();
   } catch (e) {
-    $('cfgForm').innerHTML = '<p class="bad">读取设置失败（' + esc(stickerMessage(e)) + '）。'
+    $('cfgForm').innerHTML = '<p class="bad">读取设置失败（' + esc(friendlyError(e)) + '）。'
       + '如果是刚更新过程序，先双击一次「重启鲲鲲.bat」让服务加载新代码，然后刷新本页。</p>';
     return;
   }
@@ -1092,43 +581,55 @@ async function loadConfig() {
 }
 
 async function saveConfig() {
-  loadState();
-  const now = collect();
-  const patch = {};
-  for (const [p, v] of Object.entries(now)) {
-    if (SECRET.has(p) && v === '') continue;
-    if (sameValue(v, ORIG[p])) continue;
-    if (typeof v === 'number' && Number.isNaN(v)) { $('saveMsg').innerHTML = '<span class="bad">「' + esc((META[p] || ['该设置'])[0]) + '」不是数字</span>'; return; }
-    if (v === undefined) { $('saveMsg').innerHTML = '<span class="bad">「' + esc((META[p] || ['该设置'])[0]) + '」的数据格式写错了</span>'; return; }
-    patch[p] = v;
+  try {
+    await loadState();
+    const now = collect();
+    const patch = {};
+    for (const [p, v] of Object.entries(now)) {
+      if (SECRET.has(p) && v === '') continue;
+      if (sameValue(v, ORIG[p])) continue;
+      if (typeof v === 'number' && Number.isNaN(v)) {
+        $('saveMsg').innerHTML = '<span class="bad">「' + esc((META[p] || ['该设置'])[0]) + '」不是数字</span>';
+        return;
+      }
+      if (v === undefined) {
+        $('saveMsg').innerHTML = '<span class="bad">「' + esc((META[p] || ['该设置'])[0]) + '」的数据格式写错了</span>';
+        return;
+      }
+      patch[p] = v;
+    }
+    const keys = Object.keys(patch);
+    if (!keys.length) {
+      $('saveMsg').innerHTML = '<span class="muted">没有需要保存的改动</span>';
+      return;
+    }
+    $('btnSave').disabled = true;
+    $('saveMsg').innerHTML = '<span class="muted">保存中…</span>';
+    const r = await fetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ patch }),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    const needRestart = keys.some((k) => k === 'server.port' || k === 'server.host');
+    const cleared = (d.clearedSettings || []).length;
+    $('saveMsg').innerHTML = '<span class="ok">已保存 ' + keys.length + ' 项并生效' +
+      (cleared ? '，顺带清掉网页设置里会盖住它的 ' + cleared + ' 项' : '') + '</span>' +
+      (needRestart ? '<span class="warn"> · 端口 / 地址改动要重启服务才生效</span>' : '');
+    CFG = d.config;
+    SECRETS = d.secrets || SECRETS;
+    ORIG = null;
+    renderForm(CFG);
+    await loadState();
+    await showAppVersion();
+    await loadFeatures();
+  } catch (e) {
+    $('saveMsg').innerHTML = '<span class="bad">保存失败：' + esc(friendlyError(e)) + '</span>';
+    try { refreshDirty(); } catch (_) {}
+  } finally {
+    $('btnSave').disabled = false;
   }
-  const keys = Object.keys(patch);
-  if (!keys.length) return;
-  $('btnSave').disabled = true;
-  $('saveMsg').innerHTML = '<span class="muted">保存中…</span>';
-  const r = await fetch('/api/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ patch }),
-  });
-  const d = await r.json();
-  if (!d.ok) {
-    $('saveMsg').innerHTML = '<span class="bad">保存失败：' + esc(d.error || '未知错误') + '</span>';
-    refreshDirty();
-    return;
-  }
-  const needRestart = keys.some((k) => k === 'server.port' || k === 'server.host');
-  const cleared = (d.clearedSettings || []).length;
-  $('saveMsg').innerHTML = '<span class="ok">已保存 ' + keys.length + ' 项并生效' +
-    (cleared ? '，顺带清掉网页设置里会盖住它的 ' + cleared + ' 项' : '') + '</span>' +
-    (needRestart ? '<span class="warn"> · 端口 / 地址改动要重启服务才生效</span>' : '');
-  CFG = d.config;
-  SECRETS = d.secrets || SECRETS;
-  ORIG = null;
-  renderForm(CFG);
-  loadState();
-  showAppVersion();
-loadFeatures();
 }
 
 function revertForm() {
@@ -1251,7 +752,6 @@ async function makePrompt() {
       : '');
 }
 
-bindStickerUi();
 $('btnReload').addEventListener('click', () => {
   loadConfig();
   loadFeatures();

@@ -20,7 +20,7 @@ const { createLogger } = require('./src/logger');
 const { Store } = require('./src/memory');
 const { DeepSeekClient, LlmError } = require('./src/llm');
 const { Bot } = require('./src/bot');
-const { createGateways } = require('./src/adapters/gateway');
+const { createGateways, shrinkForLog } = require('./src/adapters/gateway');
 const { createWindowsBridgeController } = require('./src/bridgeControl');
 const { buildSettingsProbe } = require('./src/settingsProbe');
 const persona = require('./src/persona');
@@ -39,6 +39,8 @@ const vision = require('./src/vision');
 
 const VERSION = require('./package.json').version;
 const MAX_BODY = 2 * 1024 * 1024;
+// 带图片的入站消息：base64 会膨胀，给到 12MB；图片本身在桥接侧已经压到长边 1280。
+const MAX_INBOUND_BODY = 12 * 1024 * 1024;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -175,7 +177,9 @@ function createRuntime({ root = projectRoot(), env = process.env, loggerLevel, b
   const gateways = createGateways({ config, bot, logger });
   const stickerService = new StickerService(config);
   bot.stickerService = stickerService;
-  const runtime = { config, logger, store, llm, bot, gateways, stickerService, bridgeLifecycle, bridgeControlBusy: false, startedAt: Date.now(), version: VERSION };
+  // 控制锁用「到期时间戳」而不是裸布尔：某次 PowerShell 请求永不返回时，裸布尔会让
+  // /api/bridge/control 永久返回 409「已有操作正在进行」，连刷新状态都做不到。
+  const runtime = { config, logger, store, llm, bot, gateways, stickerService, bridgeLifecycle, bridgeControlBusyUntil: 0, startedAt: Date.now(), version: VERSION };
   if (watchConfig && config.watchConfig !== false) watchConfigFile(runtime);
   return runtime;
 }
@@ -206,6 +210,11 @@ function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
+function reapplySavedPersona(runtime) {
+  const saved = personaStore.load(runtime.config);
+  if (saved && Object.keys(saved).length) personaStore.apply(runtime.config, saved);
+}
+
 /** 监听 config.json：手动改完存盘就生效，不用再重启服务。 */
 function watchConfigFile(runtime) {
   if (runtime.config.watchConfig === false) return;
@@ -220,6 +229,7 @@ function watchConfigFile(runtime) {
           const raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
           JSON.parse(raw); // 先确认是合法 JSON，写坏了就别覆盖内存里的好配置
           mergeConfigInPlace(runtime.config, loadConfig({ root: runtime.config.root, env: runtime.config.env }));
+          reapplySavedPersona(runtime);
           runtime.stickerService?.reconcile();
           runtime.bot?.digestService?.reconcile();
           if (runtime.llm && typeof runtime.llm.reload === 'function') runtime.llm.reload();
@@ -363,6 +373,24 @@ function isLoopbackRequest(req) {
   return ip === '' || ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
+/**
+ * 「可信任内网」：10/8、172.16/12、192.168/16，以及 IPv4-mapped 写法。
+ * 只在 server.allowRemote=true（用户明确开了远程访问）时，才允许这些来源
+ * 免 token 读只读接口 —— 否则从局域网 IP 打开控制台会整页 403（日志里见过 200+ 次）。
+ * 写操作永远要 token，不受这里影响。
+ */
+function isPrivateLanRequest(req) {
+  const raw = String((req.socket && req.socket.remoteAddress) || '');
+  const ip = raw.replace(/^::ffff:/i, '');
+  if (ip === '::1' || ip === '127.0.0.1') return true;
+  const parts = ip.split('.').map((x) => Number(x));
+  if (parts.length !== 4 || parts.some((x) => !Number.isInteger(x) || x < 0 || x > 255)) return false;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  return false;
+}
+
 function bridgeControlAuthorized(req, runtime) {
   // Console may be opened from the LAN, so require the configured control token rather than loopback.
   // A bridge identity header is never allowed to control the bridge lifecycle.
@@ -387,7 +415,8 @@ function remoteAuthorized(req, runtime) {
   const token = String(
     (runtime.config.gateway && runtime.config.gateway.wechat && runtime.config.gateway.wechat.inboundToken) || ''
   ).trim();
-  const supplied = String(req.headers['x-bot-token'] || '').trim();
+  const cookie = String(req.headers.cookie || '').match(/(?:^|;\s*)wgToken=([^;]+)/);
+  const supplied = String(req.headers['x-bot-token'] || cookie && decodeURIComponent(cookie[1]) || '').trim();
   if (!token || token === 'change-me-wechat' || !supplied || token.length !== supplied.length) return false;
   return crypto.timingSafeEqual(Buffer.from(token, 'utf8'), Buffer.from(supplied, 'utf8'));
 }
@@ -433,8 +462,9 @@ function applyConfigPatch(runtime, patch) {
   fs.writeFileSync(file, JSON.stringify(raw, null, 2) + '\n', 'utf8');
   const cleared = clearSettingsShadow(runtime, changed);
   mergeConfigInPlace(runtime.config, loadConfig({ root: runtime.config.root, env: runtime.config.env }));
-          runtime.stickerService?.reconcile();
-          runtime.bot?.digestService?.reconcile();
+  reapplySavedPersona(runtime);
+  runtime.stickerService?.reconcile();
+  runtime.bot?.digestService?.reconcile();
   if (runtime.llm && typeof runtime.llm.reload === 'function') runtime.llm.reload();
   runtime.logger.info(`调试台保存了设置：${changed.join('、')}${cleared.length ? `（同时清了 ${cleared.join('、')}，让改动真的生效）` : ''}`);
   return { changed, cleared };
@@ -634,6 +664,79 @@ function statusPayload(runtime) {
   };
 }
 
+function agentStatusPayload(runtime) {
+  let kunfish;
+  try {
+    kunfish = statusPayload(runtime);
+  } catch (error) {
+    const config = runtime.config || {};
+    const llm = runtime.llm || {};
+    kunfish = {
+      version: runtime.version || VERSION,
+      node: process.version,
+      uptimeSec: Math.round((Date.now() - (runtime.startedAt || Date.now())) / 1000),
+      provider: String(llm.provider || config.deepseek?.provider || 'unknown'),
+      model: String(llm.model || config.deepseek?.model || 'unknown'),
+      mock: Boolean(llm.isMock),
+      hasKey: Boolean(llm.apiKey || config.deepseek?.apiKey),
+      memory: { sessions: 0, messages: 0, notes: 0, totalMessages: 0, totalReplies: 0 },
+      gateways: [],
+      fallbackReason: 'status_degraded',
+    };
+  }
+  const generatedAt = new Date().toISOString();
+  return {
+    ok: true,
+    generatedAt,
+    kunfish: {
+      pid: process.pid,
+      version: kunfish.version,
+      node: kunfish.node,
+      uptimeSec: kunfish.uptimeSec,
+      provider: kunfish.provider,
+      model: kunfish.model,
+      mock: kunfish.mock,
+      hasKey: kunfish.hasKey,
+      memory: kunfish.memory,
+      gateways: kunfish.gateways,
+    },
+    workbuddy: {
+      state: 'unauthenticated',
+      available: false,
+      canExecute: false,
+      reason: 'authentication_required',
+      lastError: 'WorkBuddy CLI 尚未登录；本接口不会创建任务。',
+      observedAt: generatedAt,
+    },
+    capabilities: {
+      status: true,
+      taskList: false,
+      approval: false,
+      execute: false,
+      fileWrite: false,
+      messageSend: false,
+    },
+    featureEnabled: features.isOn(runtime.config, 'agentWorkbench'),
+    jobs: [],
+    approvals: [],
+  };
+}
+
+function startWorkBuddyLogin() {
+  if (process.platform !== 'win32') return { ok: false, error: 'WorkBuddy 登录入口仅支持 Windows' };
+  try {
+    const child = spawn('cmd.exe', ['/d', '/c', 'start', '""', 'codebuddy', '/login'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    child.unref();
+    return { ok: true, message: '已打开 WorkBuddy 官方登录流程，请在弹出的终端完成登录。' };
+  } catch (error) {
+    return { ok: false, error: '无法启动 WorkBuddy 登录流程：' + (error.message || error) };
+  }
+}
+
 function storeSummary(runtime) {
   const s = runtime.store.summary();
   return { sessions: s.sessions, messages: s.messages, notes: s.notes, totalMessages: s.totalMessages, totalReplies: s.totalReplies };
@@ -762,6 +865,8 @@ function applyPersonaPatch(runtime, body) {
   if (Array.isArray(body.mutedGroups)) patch.mutedGroups = body.mutedGroups.map((x) => String(x).trim()).filter(Boolean).slice(0, 30);
   // 记住「这一版是从哪个预设载入的」，页面上能直接显示当前生效的是哪一版
   if (body.sourcePreset !== undefined) patch.sourcePreset = str(body.sourcePreset, 80);
+  if (body.ownerName !== undefined) patch.ownerName = str(body.ownerName, 40) || '主人';
+  if (Array.isArray(body.masterWxids)) patch.masterWxids = body.masterWxids.map((x) => str(x, 80)).filter(Boolean).slice(0, 50);
   personaStore.save(runtime.config, patch);
   if (body.model) {
     try {
@@ -975,7 +1080,7 @@ async function handleChat(runtime, req, res) {
   const { bot, config, logger } = runtime;
   let body;
   try {
-    body = await readBody(req);
+    body = await readBody(req, MAX_INBOUND_BODY);
   } catch (err) {
     return json(res, err.statusCode || 400, { ok: false, error: err.message });
   }
@@ -987,6 +1092,7 @@ async function handleChat(runtime, req, res) {
   const chatId = `${sessionId}:${mode}`;
   const senderName =
     mode === 'group' ? String(body.senderName || '阿螈').slice(0, 20) : String(body.senderName || '你').slice(0, 20);
+  logger.info(`[web] 收到 ${mode === 'group' ? '群' : '私聊'}消息 ${senderName}：${shrinkForLog(text)}`);
 
   const msg = {
     platform: 'web',
@@ -998,6 +1104,8 @@ async function handleChat(runtime, req, res) {
     atMe: Boolean(body.atMe),
     msgId: body.msgId ? String(body.msgId).slice(0, 100) : '',
     chatTitle: mode === 'group' ? config.persona.name + '的深海鱼塘' : '',
+    // 网页端也可以直接带图，和微信走同一套人格上下文。
+    images: body.images,
   };
 
   const abort = new AbortController();
@@ -1034,12 +1142,14 @@ async function handleChat(runtime, req, res) {
   // 命令 / 只被 @ 一下：直接回复固定台词
   if (decision.action === 'command' || decision.canned) {
     const full = decision.text || decision.canned || '';
-    for (let i = 0; i < full.length; i += 3) {
-      if (closed) return res.end();
-      sseSend(res, { type: 'delta', text: full.slice(i, i + 3) });
-    }
     const bubbles = bot.finalize(decision, full);
-    sseSend(res, { type: 'done', text: full, bubbles, reason: decision.reason, commandType: decision.commandType || '' });
+    const safeText = bubbles.join('\n');
+    logger.info(`[reply] 鲲鲲 → ${senderName}：${safeText}`);
+    for (let i = 0; i < safeText.length; i += 3) {
+      if (closed) return res.end();
+      sseSend(res, { type: 'delta', text: safeText.slice(i, i + 3) });
+    }
+    sseSend(res, { type: 'done', text: safeText, bubbles, reason: decision.reason, commandType: decision.commandType || '' });
     return res.end();
   }
 
@@ -1049,7 +1159,6 @@ async function handleChat(runtime, req, res) {
     for await (const piece of bot.generate(decision, { signal: abort.signal })) {
       if (closed) break;
       full += piece;
-      sseSend(res, { type: 'delta', text: piece });
     }
   } catch (err) {
     failed = err;
@@ -1059,15 +1168,26 @@ async function handleChat(runtime, req, res) {
   if (failed) {
     const friendly = failed instanceof LlmError ? failed.userMessage : '呜…深海线路打结了，等会儿再来找人家嘛 (｡•́︿•̀｡)';
     logger.error('生成失败：' + (failed.message || failed));
-    bot.finalize(decision, friendly, { error: true });
-    sseSend(res, { type: 'delta', text: full ? '\n' + friendly : friendly });
-    sseSend(res, { type: 'done', text: (full + (full ? '\n' : '') + friendly).trim(), bubbles: [friendly], error: true, reason: 'llm_error' });
+    const bubbles = bot.finalize(decision, friendly, { error: true });
+    const safeText = bubbles.join('\n');
+    logger.info(`[reply] 鲲鲲 → ${senderName}：${safeText}`);
+    for (let i = 0; i < safeText.length; i += 3) {
+      if (closed) return res.end();
+      sseSend(res, { type: 'delta', text: safeText.slice(i, i + 3) });
+    }
+    sseSend(res, { type: 'done', text: safeText, bubbles, error: true, reason: 'llm_error' });
     return res.end();
   }
 
   const clean = String(full || '').trim();
   const bubbles = bot.finalize(decision, clean);
-  sseSend(res, { type: 'done', text: clean, bubbles, reason: decision.reason, mock: Boolean(decision.mock) });
+  const safeText = bubbles.join('\n');
+  logger.info(`[reply] 鲲鲲 → ${senderName}：${safeText}`);
+  for (let i = 0; i < safeText.length; i += 3) {
+    if (closed) return res.end();
+    sseSend(res, { type: 'delta', text: safeText.slice(i, i + 3) });
+  }
+  sseSend(res, { type: 'done', text: safeText, bubbles, reason: decision.reason, mock: Boolean(decision.mock) });
   res.end();
 }
 
@@ -1102,6 +1222,15 @@ function handleSettingsGet(runtime, res) {
     vision: vision.status(config),
     providers,
     ...serializeProfileSettings(config),
+    // 用户显式保存过的选择，和运行态分开返回：命名配置接管时运行态来自配置，
+    // 但设置页仍要能读出「上次保存的是哪一套」并回填下拉与表单。
+    selected: {
+      provider: String(saved.provider || rt.provider || ''),
+      baseUrl: String(saved.baseUrl || rt.baseUrl || ''),
+      model: String(saved.model || rt.model || ''),
+      temperature: Number(saved.temperature ?? rt.temperature),
+      activeProfileId: String(saved.activeProfileId || ''),
+    },
     group: {
       requireAt: config.group.requireAt,
       freeChat: config.group.freeChat,
@@ -1180,15 +1309,6 @@ async function applySettings(runtime, body) {
     const model = body.model.trim().slice(0, 80);
     if (!/^[a-zA-Z0-9._\-\/:]{1,80}$/.test(model)) throw new Error('模型名只能包含字母、数字和 . _ - / :');
     patch.model = model;
-  }
-  // 看图（视觉模型）的 Key：单独一把，存在 data/settings.json 的 visionApiKey，
-  // 留空表示「不改」；以前网页没有这个字段，填了也没地方存，于是永远提示未配置
-  if (typeof body.visionApiKey === 'string') {
-    const vk = body.visionApiKey.trim();
-    if (vk && (/\s/.test(vk) || vk.length < 8 || vk.length > 300)) {
-      throw new Error('看图 API Key 看起来不太对：不能有空格，长度 8~300');
-    }
-    if (vk) patch.visionApiKey = vk;
   }
   if (typeof body.mock === 'boolean') patch.mock = body.mock;
   // 「怎么称呼你」：以前只存在浏览器 localStorage 里，换设备就丢；现在写进 data/settings.json
@@ -1437,9 +1557,11 @@ function updateMemewiki(config, updates) {
 function serveStatic(runtime, req, res, urlPath) {
   const { config, logger } = runtime;
   const webDir = config.paths.webDir;
-  const rel = urlPath === '/' ? 'index.html' : urlPath === '/debug' ? 'debug.html' : urlPath === '/persona' ? 'persona.html' : urlPath === '/logs' ? 'logs.html' : urlPath === '/advanced' ? 'advanced.html' : urlPath === '/slang' ? 'slang.html' : urlPath.replace(/^\/+/, '');
-  const filePath = path.resolve(webDir, rel);
-  if (!filePath.startsWith(webDir)) {
+  const rel = urlPath === '/' ? 'index.html' : urlPath === '/chat' ? 'chat.html' : urlPath === '/debug' ? 'debug.html' : urlPath === '/persona' ? 'persona.html' : urlPath === '/logs' ? 'logs.html' : urlPath === '/advanced' ? 'advanced.html' : urlPath === '/slang' ? 'slang.html' : urlPath === '/sticker' ? 'sticker.html' : urlPath === '/agent' ? 'agent.html' : urlPath.replace(/^\/+/, '');
+  const webRoot = path.resolve(webDir);
+  const filePath = path.resolve(webRoot, rel);
+  const relative = path.relative(webRoot, filePath);
+  if (relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     return json(res, 403, { ok: false, error: 'forbidden' });
   }
   fs.readFile(filePath, (err, data) => {
@@ -1472,7 +1594,12 @@ function createHandler(runtime) {
     } catch {
       return json(res, 400, { ok: false, error: 'bad url' });
     }
-    const pathname = decodeURIComponent(url.pathname);
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return json(res, 400, { ok: false, error: 'bad path' });
+    }
     const method = req.method || 'GET';
 
     try {
@@ -1497,18 +1624,39 @@ function createHandler(runtime) {
           }
         }
       }
+      const bridgeHeader = String(req.headers['x-whale-bridge'] || '');
+      const bridgeOriginlessRoute = bridgeHeader === '1' && (
+        pathname === '/api/bridge/heartbeat' || pathname.startsWith('/webhook/') ||
+        ['/api/stickers/pending', '/api/stickers/claim', '/api/stickers/ack'].includes(pathname)
+      );
+      if (!reqOrigin && method !== 'GET' && method !== 'HEAD' && pathname.startsWith('/api/') && !isLoopbackRequest(req) && !bridgeOriginlessRoute) {
+        return json(res, 403, { ok: false, error: '写操作必须带同源 Origin' });
+      }
 
       // 安全闸：这些接口能改配置、注入聊天、上传图片。默认只许本机；
       // 真要放到局域网（server.allowRemote=true）也必须带对的 x-bot-token，否则一律 403。
       const forceToken = Boolean(runtime.config.server && runtime.config.server.requireToken);
       // Only real bridge endpoints may use bridge identity to bypass the generic API write gate;
       // each of those handlers validates the bridge token itself. /api/bridge/control never bypasses it.
-      const isBridgeIdentity = String(req.headers['x-whale-bridge'] || '') === '1';
+      const isBridgeIdentity = bridgeHeader === '1';
       const bridgeTrustedRoute = isBridgeIdentity && (
         pathname === '/api/bridge/heartbeat' || pathname.startsWith('/webhook/') ||
         ['/api/stickers/pending', '/api/stickers/claim', '/api/stickers/ack'].includes(pathname)
       );
-      if (pathname.startsWith('/api/') && method !== 'GET' && !bridgeTrustedRoute && (pathname !== '/api/bridge/control' || !bridgeControlAuthorized(req, runtime)) && (forceToken || !isLoopbackRequest(req)) && !remoteAuthorized(req, runtime)) {
+      // 内网只读放行：allowRemote 打开时，私有网段来的 GET 不再强制 token。
+      const lanReadOk = (method === 'GET' || method === 'HEAD')
+        && Boolean(runtime.config.server && runtime.config.server.allowRemote)
+        && isPrivateLanRequest(req);
+      const protectedApiRead = pathname.startsWith('/api/') && method === 'GET'
+        && pathname !== '/api/auth/token' && !lanReadOk;
+      const needsApiToken = pathname.startsWith('/api/') && (method !== 'GET' || protectedApiRead)
+        && (forceToken && method !== 'GET' || (!isLoopbackRequest(req) && !lanReadOk));
+      // 局域网的桥接控制入口先放行到路由内部：那里按 action 区分只读（status）和写操作，
+      // 写操作仍然要令牌。否则从别的电脑打开 /advanced，连状态都读不到，看起来像「掉线」。
+      const lanControlProbe = pathname === '/api/bridge/control' && method === 'POST'
+        && Boolean(runtime.config.server && runtime.config.server.allowRemote)
+        && isPrivateLanRequest(req);
+      if (needsApiToken && !bridgeTrustedRoute && !lanControlProbe && (pathname !== '/api/bridge/control' || !bridgeControlAuthorized(req, runtime)) && !remoteAuthorized(req, runtime)) {
         logger.warn(`拒绝远程写操作：${method} ${pathname} from ${req.socket && req.socket.remoteAddress}`);
         return json(res, 403, {
           ok: false,
@@ -1523,7 +1671,7 @@ function createHandler(runtime) {
         const service = runtime.stickerService;
         service.requireEnabled(); // No file I/O, queue replay or enabled UI while off.
         const generation = service.generation;
-        if (!isLoopbackRequest(req)) return json(res, 403, { ok: false, error: '表情包管理仅允许本机访问' });
+        if (!isLoopbackRequest(req) && !remoteAuthorized(req, runtime)) return json(res, 403, { ok: false, error: 'sticker access requires a valid token' });
         const bridgeOnly = ['/api/stickers/pending', '/api/stickers/claim', '/api/stickers/ack'].includes(pathname);
         if (bridgeOnly && !gateways.get('wechat')?.verifyToken(req, null)) {
           return json(res, 403, { ok: false, error: '桥接 token 不正确' });
@@ -1532,10 +1680,17 @@ function createHandler(runtime) {
         if (pathname === '/api/stickers/image' && method === 'GET') {
           // 控制台缩略图：只回传表情包目录里的真图，不能读任意文件
           const q = new URL(req.url, 'http://localhost');
-          const emotion = stickers.normalizeEmotion(q.searchParams.get('emotion'));
-          const name = String(q.searchParams.get('name') || '');
+          const rawEmotion = String(q.searchParams.get('emotion') || '');
+           const emotion = stickers.normalizeEmotion(rawEmotion) || rawEmotion;
+          const name = String(q.searchParams.get('name') || q.searchParams.get('file') || '');
           const dir = stickers.stickerDir(config, config.root);
-          const file = stickers.resolveImage(dir, emotion, name);
+          const galleryCategory = String(q.searchParams.get('galleryCategory') || '');
+
+          const file = galleryCategory
+
+            ? stickers.resolveGalleryImage(dir, galleryCategory, name)
+
+            : stickers.resolveImage(dir, emotion, name);
           if (!file) {
             return json(res, 404, { ok: false, error: '找不到这张表情包' });
           }
@@ -1753,6 +1908,13 @@ function createHandler(runtime) {
       if (pathname === '/api/status' && method === 'GET') {
         return json(res, 200, statusPayload(runtime));
       }
+      if (pathname === '/api/agent/login' && method === 'POST') {
+        const result = startWorkBuddyLogin();
+        return json(res, result.ok ? 200 : 501, result);
+      }
+      if (pathname === '/api/agent/status' && method === 'GET') {
+        return json(res, 200, agentStatusPayload(runtime));
+      }
 
       if (pathname === '/api/settings/profiles' && method === 'POST') {
         try {
@@ -1790,17 +1952,12 @@ function createHandler(runtime) {
         } finally { candidate.cleanup(); }
       }
 
-      // 「测试看图」：拿内置的 64x64 PNG 试一下 Key 通不通。
-      // body.apiKey 可选 —— 网页里可以先测再保存。
+      // 图片能力测试使用当前已保存的聊天模型配置与同一 LLM 客户端传输路径。
       if (pathname === '/api/vision/test' && method === 'POST') {
-        let vbody = {};
-        try { vbody = await readBody(req); } catch { vbody = {}; }
-        const override = vbody && typeof vbody.apiKey === 'string' ? vbody.apiKey.trim() : '';
-        const cfg = override
-          ? { ...runtime.config, vision: { ...(runtime.config.vision || {}), apiKey: override } }
-          : runtime.config;
         try {
-          const text = await vision.describe(cfg, {
+          await readBody(req).catch(() => ({}));
+          const text = await vision.describe(runtime.config, {
+            client: runtime.llm,
             imageBase64: vision.TEST_IMAGE,
             mime: 'image/png',
             prompt: '这张图是什么颜色？只回答颜色。',
@@ -1812,18 +1969,30 @@ function createHandler(runtime) {
       }
 
       if (pathname === '/api/vision' && method === 'POST') {
+        const visionAbort = new AbortController();
+        const abortVision = () => { if (!res.writableEnded) visionAbort.abort(); };
+        req.once('aborted', abortVision);
+        res.once('close', abortVision);
         try {
           const body = await readBody(req);
+          if (visionAbort.signal.aborted) return;
           const text = await vision.describe(runtime.config, {
+            client: runtime.llm,
             imageBase64: body && body.image,
             mime: (body && body.mime) || 'image/jpeg',
             prompt: (body && body.prompt) || '',
+            signal: visionAbort.signal,
           });
-          return json(res, 200, { ok: true, text });
+          if (!res.destroyed && !res.writableEnded) return json(res, 200, { ok: true, text });
         } catch (err) {
+          if (visionAbort.signal.aborted || res.destroyed || res.writableEnded) return;
           runtime.logger.warn('图片识别失败：' + (err && err.message));
           return json(res, 500, { ok: false, error: String((err && err.message) || err) });
+        } finally {
+          req.removeListener('aborted', abortVision);
+          res.removeListener('close', abortVision);
         }
+        return;
       }
 
       if (pathname === '/api/share' && method === 'GET') {
@@ -2058,18 +2227,30 @@ function createHandler(runtime) {
       }
 
       if (pathname === '/api/vision' && method === 'POST') {
+        const visionAbort = new AbortController();
+        const abortVision = () => { if (!res.writableEnded) visionAbort.abort(); };
+        req.once('aborted', abortVision);
+        res.once('close', abortVision);
         try {
           const body = await readBody(req);
+          if (visionAbort.signal.aborted) return;
           const text = await vision.describe(runtime.config, {
+            client: runtime.llm,
             imageBase64: body && body.image,
             mime: (body && body.mime) || 'image/jpeg',
             prompt: (body && body.prompt) || '',
+            signal: visionAbort.signal,
           });
-          return json(res, 200, { ok: true, text });
+          if (!res.destroyed && !res.writableEnded) return json(res, 200, { ok: true, text });
         } catch (err) {
+          if (visionAbort.signal.aborted || res.destroyed || res.writableEnded) return;
           runtime.logger.warn('图片识别失败：' + (err && err.message));
           return json(res, 500, { ok: false, error: String((err && err.message) || err) });
+        } finally {
+          req.removeListener('aborted', abortVision);
+          res.removeListener('close', abortVision);
         }
+        return;
       }
 
       if (pathname === '/api/share' && method === 'GET') {
@@ -2106,16 +2287,42 @@ function createHandler(runtime) {
 
       // Web lifecycle actions use a local-only control token and are not bridge identities.
       if (pathname === '/api/bridge/control' && method === 'POST') {
-        if (!bridgeControlAuthorized(req, runtime)) return json(res, 403, { ok: false, error: '桥接控制只允许本机控制台携有效令牌使用' });
-        if (runtime.bridgeControlBusy) return json(res, 409, { ok: false, error: '已有桥接控制操作正在进行' });
         const lifecycleController = ensureBridgeLifecycle(runtime);
         const body = await readBody(req);
         const action = String((body && body.action) || 'status').toLowerCase();
+        // 只读状态查询：局域网控制台（allowRemote 打开时）不必带令牌。
+        // 否则从别的电脑打开 /advanced 会整块显示「远程调用被拒绝」，还被误读成桥接掉线。
+        const lanStatusRead = action === 'status'
+          && Boolean(runtime.config.server && runtime.config.server.allowRemote)
+          && isPrivateLanRequest(req)
+          && String(req.headers['x-whale-bridge'] || '') !== '1';
+        if (!lanStatusRead && !bridgeControlAuthorized(req, runtime)) {
+          return json(res, 403, { ok: false, error: '桥接控制只允许本机控制台携有效令牌使用' });
+        }
         if (!['status', 'start', 'stop', 'restart'].includes(action)) return json(res, 400, { ok: false, error: 'action 必须为 status/start/stop/restart' });
         if (action !== 'status' && body.confirm !== true) return json(res, 400, { ok: false, error: '启动、停止或重启必须确认' });
-        runtime.bridgeControlBusy = true;
+        // 只读状态查询不参与互斥：控制操作万一挂住，页面仍要能刷新出真实状态。
+        // 写操作用带到期时间的租约锁，租约到期后自动放行，避免一次挂死永久 409。
+        const controlLeaseMs = 90000;
+        const statusTimeoutMs = 15000;
+        const leaseMs = action === 'status' ? statusTimeoutMs : controlLeaseMs;
+        const leaseUntil = Date.now() + leaseMs;
+        if (action !== 'status') {
+          if (runtime.bridgeControlBusyUntil > Date.now()) return json(res, 409, { ok: false, error: '已有桥接控制操作正在进行' });
+          runtime.bridgeControlBusyUntil = leaseUntil;
+        }
+        let guardTimer = null;
         try {
-          const result = await lifecycleController[action]();
+          const operation = Promise.resolve().then(() => lifecycleController[action]());
+          const result = await Promise.race([
+            operation,
+            new Promise((_, reject) => {
+              guardTimer = setTimeout(() => reject(new Error(action === 'status'
+                ? '状态查询超过 15 秒未返回，请稍后重试'
+                : '桥接控制操作超过 90 秒仍未返回，已释放控制锁；请刷新状态确认实际结果')), leaseMs);
+              if (guardTimer.unref) guardTimer.unref();
+            }),
+          ]);
           const bridge = runtime.gateways.get('wechat')?.status().bridge || {};
           const snapshot = result.snapshot || {};
           if (action === 'status' && result.heartbeat) Object.assign(bridge, result.heartbeat);
@@ -2124,7 +2331,11 @@ function createHandler(runtime) {
         } catch (error) {
           runtime.logger.error('桥接控制操作失败：' + error.message);
           return json(res, 500, { ok: false, error: error.message });
-        } finally { runtime.bridgeControlBusy = false; }
+        } finally {
+          if (guardTimer) clearTimeout(guardTimer);
+          // 只释放自己那把锁：租约过期后可能已有新操作拿到锁，不能被旧请求误清。
+          if (action !== 'status' && runtime.bridgeControlBusyUntil === leaseUntil) runtime.bridgeControlBusyUntil = 0;
+        }
       }
       if (pathname === '/api/bridge/heartbeat' && method === 'POST') {
         const hb = await readBody(req);
@@ -2151,7 +2362,7 @@ function createHandler(runtime) {
           return json(res, 200, gateway.status());
         }
         if (method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' });
-        const body = await readBody(req);
+        const body = await readBody(req, MAX_INBOUND_BODY);
         if (!gateway.verifyToken(req, body)) {
           logger.warn(`[${platform}] webhook token 校验失败`);
           return json(res, 403, { ok: false, error: 'token 不对' });
@@ -2245,6 +2456,7 @@ async function startServer({ root = projectRoot(), env = process.env, port, host
       try { if (server.closeAllConnections) server.closeAllConnections(); } catch { /* ignore */ }
     }, 300).unref?.();
     await new Promise((resolve) => server.close(resolve));
+    try { runtime.configWatcher?.close(); } catch { /* ignore */ }
     runtime.store.close();
     logger.close();
   };
@@ -2368,8 +2580,36 @@ async function main() {
   process.on('SIGTERM', shutdown);
 }
 
+/* ── 进程级兜底 ────────────────────────────────────────────────────────
+ * Node 15+ 的未处理 Promise 拒绝默认会把进程整个干掉。这个服务是常驻的微信
+ * 机器人，任何一处漏 catch 的异步错误都会让她突然掉线几十秒（看门狗再拉起来）。
+ * 这里统一记录并继续跑；只有短时间内爆量（说明状态已经乱了）才主动退出。
+ */
+const CRASH_GUARD_FILE = path.join(__dirname, 'data', 'crash-guard.log');
+const crashBurst = { at: 0, n: 0 };
+function guardKillSwitch(label, detail) {
+  const now = Date.now();
+  if (now - crashBurst.at > 10 * 60 * 1000) { crashBurst.at = now; crashBurst.n = 0; }
+  crashBurst.n++;
+  try {
+    fs.appendFileSync(CRASH_GUARD_FILE,
+      `[${new Date().toISOString()}] ${label} #${crashBurst.n}\n${detail}\n\n`);
+  } catch { /* 记录失败不影响主流程 */ }
+  console.error(`[crash-guard] ${label}（已拦下，进程继续）：`, String(detail).slice(0, 400));
+  if (crashBurst.n > 50) {
+    console.error('[crash-guard] 10 分钟内异常超过 50 次，主动退出交给看门狗重启');
+    process.exit(1);
+  }
+}
+// 只在真正启动服务时挂进程级兜底；测试里 require 本文件不应该改变进程行为。
 if (require.main === module) {
+  process.on('unhandledRejection', (reason) => {
+    guardKillSwitch('unhandledRejection', reason && reason.stack ? reason.stack : String(reason));
+  });
+  process.on('uncaughtException', (err) => {
+    guardKillSwitch('uncaughtException', err && err.stack ? err.stack : String(err));
+  });
   main();
 }
 
-module.exports = { startServer, createRuntime, createHandler, statusPayload, applySettings, VERSION };
+module.exports = { startServer, createRuntime, createHandler, statusPayload, agentStatusPayload, applySettings, VERSION };

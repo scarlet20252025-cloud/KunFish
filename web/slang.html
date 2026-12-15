@@ -34,8 +34,9 @@
   .dirty { color: var(--wg-warn); font-size: 11px; }
   .hint2 { color: var(--wg-muted); font-size: 12px; }
 </style>
-<link rel="stylesheet" href="/assets/whale.css" />
-<script src="/assets/whale-nav.js"></script>
+<link rel="stylesheet" href="/assets/whale.css?v=20261114-0229" />
+<script src="/assets/whale-auth.js?v=20261114-0229"></script>
+<script src="/assets/whale-nav.js?v=20261114-0229"></script>
 </head>
 <body>
 <header>
@@ -93,28 +94,7 @@
 
 <div id="toast"></div>
 
-<script>
-(function () {
-  var KEY = 'wgToken';
-  try { var mm = location.search.match(/[?&]token=([^&]+)/); if (mm) { localStorage.setItem(KEY, decodeURIComponent(mm[1])); } } catch (e) {}
-  fetch('/api/auth/token', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (j) { if (j && j.ok && j.token && !localStorage.getItem(KEY)) localStorage.setItem(KEY, j.token); })
-    .catch(function () {});
-  var origFetch = window.fetch;
-  window.fetch = function (url, opts) {
-    opts = opts || {};
-    var m = (opts.method || 'GET').toUpperCase();
-    if (m !== 'GET' && m !== 'HEAD') {
-      var t = localStorage.getItem(KEY) || '';
-      if (t) {
-        if (opts.headers instanceof Headers) { opts.headers.set('x-bot-token', t); }
-        else { opts.headers = opts.headers || {}; opts.headers['x-bot-token'] = t; }
-      }
-    }
-    return origFetch(url, opts);
-  };
-})();
-</script>
+
 
 <script>
 (function () {
@@ -209,7 +189,8 @@
   });
 
   function loadSlang() {
-    fetch('/api/slang', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+    fetch('/api/slang', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (j) {
+      if (!j.ok) throw new Error(j.error || '读取梗库失败');
       groups = j.groups || [];
       renderSlang();
     }).catch(function (e) { toast('加载失败：' + e.message, true); });
@@ -239,12 +220,13 @@
   /* ============ 梗百科长尾库 ============ */
   function loadMeme() {
     var url = '/api/memewiki?offset=' + (memePage * memeSize) + '&limit=' + memeSize + '&q=' + encodeURIComponent(memeQ);
-    fetch(url, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+    fetch(url, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (j) {
+      if (!j.ok) throw new Error(j.error || '读取梗百科失败');
       memeTotal = j.total || 0;
       var rows = (j.items || []).map(function (it) {
         var key = it.term;
-        var val = pending.hasOwnProperty(key) ? pending[key] : it.desc;
-        var dirty = pending.hasOwnProperty(key) ? ' <span class="dirty">待保存</span>' : '';
+        var val = Object.prototype.hasOwnProperty.call(pending, key) ? pending[key] : it.desc;
+        var dirty = Object.prototype.hasOwnProperty.call(pending, key) ? ' <span class="dirty">待保存</span>' : '';
         return '<tr><td class="term">' + esc(it.term) + '</td>' +
           '<td class="desc">' + esc(val) + dirty + '</td>' +
           '<td><button data-term="' + esc(it.term) + '">改</button></td></tr>';
@@ -261,7 +243,7 @@
     if (!b) return;
     var term = b.getAttribute('data-term');
     var td = b.closest('tr').querySelector('td.desc');
-    var cur = pending.hasOwnProperty(term) ? pending[term] : td.textContent.replace('待保存', '').trim();
+    var cur = Object.prototype.hasOwnProperty.call(pending, term) ? pending[term] : td.textContent.replace('待保存', '').trim();
     var v = prompt('修改「' + term + '」的用法说明：', cur);
     if (v === null) return;
     pending[term] = v.trim();

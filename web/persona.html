@@ -36,30 +36,10 @@
   input[type=range] { width:100%; accent-color:#57d6ff; }
   .val { color:var(--cyan); font-variant-numeric:tabular-nums; }
 </style>
-<script>
-(function () {
-  var KEY = 'wgToken';
-  try { var mm = location.search.match(/[?&]token=([^&]+)/); if (mm) { localStorage.setItem(KEY, decodeURIComponent(mm[1])); } } catch (e) {}
-  fetch('/api/auth/token', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (j) { if (j && j.ok && j.token && !localStorage.getItem(KEY)) localStorage.setItem(KEY, j.token); })
-    .catch(function () {});
-  var origFetch = window.fetch;
-  window.fetch = function (url, opts) {
-    opts = opts || {};
-    var m = (opts.method || 'GET').toUpperCase();
-    if (m !== 'GET' && m !== 'HEAD') {
-      var t = localStorage.getItem(KEY) || '';
-      if (t) {
-        if (opts.headers instanceof Headers) { opts.headers.set('x-bot-token', t); }
-        else { opts.headers = opts.headers || {}; opts.headers['x-bot-token'] = t; }
-      }
-    }
-    return origFetch(url, opts);
-  };
-})();
-</script>
-<link rel="stylesheet" href="/assets/whale.css" />
-<script src="/assets/whale-nav.js"></script>
+
+<link rel="stylesheet" href="/assets/whale.css?v=20261114-0229" />
+<script src="/assets/whale-auth.js?v=20261114-0229"></script>
+<script src="/assets/whale-nav.js?v=20261114-0229"></script>
 </head>
 <body>
 <header>
@@ -82,7 +62,16 @@
     <label style="margin-top:12px">外形 <textarea id="appearance" maxlength="400"></textarea></label>
     <label style="margin-top:12px">性格 <textarea id="personality" maxlength="500"></textarea></label>
     <label style="margin-top:12px">背景 / 来历 <textarea id="background" maxlength="500"></textarea></label>
-    <p class="hint">这里写什么，她就照着演什么；改完保存后下一条消息就生效。</p>
+    <p class="hint">回复长度、上下文条数、情绪/主动/观点开关和模型连接统一在 <a href="/advanced">高级设置</a> 维护；此页保存唯一的人格档案、关系设置和自定义提示词。</p>
+  </div>
+
+  <div class="card">
+    <h2>关系与称呼</h2>
+    <div class="grid2">
+      <label>她怎么称呼你 <input type="text" id="ownerName" maxlength="40" placeholder="主人" /></label>
+      <label>主人 wxid（每行一个）<textarea id="masterWxids" rows="3" class="mono" placeholder="wxid_xxxxxxxxxxxx"></textarea></label>
+    </div>
+    <p class="hint">这里只保存已认证的关系；wxid 为空时不会把普通群友当成主人。</p>
   </div>
 
   <div class="card">
@@ -96,7 +85,8 @@
           <option value="可爱">可爱</option>
           <option value="高冷">高冷</option>
           <option value="毒舌">毒舌</option>
-          <option value="正经">正经</option>`r`n          <option value="抽象">抽象</option>
+          <option value="正经">正经</option>
+          <option value="抽象">抽象</option>
         </select>
       </label>
       <label>颜文字 / emoji 用量
@@ -107,11 +97,9 @@
           <option value="多">多用一点</option>
         </select>
       </label>
-      <label>私聊回复上限（字） <input type="number" id="privateMaxChars" min="40" max="800" /></label>
-      <label>群聊回复上限（字） <input type="number" id="groupMaxChars" min="20" max="300" /></label>
     </div>
-    <label style="margin-top:12px">自由描述（优先级最高）<textarea id="text" maxlength="300" placeholder="例如：回复别超过两句，别用省略号，说话直一点"></textarea></label>
-    <label style="margin-top:12px">自定义提示词（替换角色设定，群聊指代和准确回答规则始终保留）<textarea id="customPrompt" maxlength="6000" style="min-height:160px" placeholder="粘贴完整提示词，比如文档里的那套；留空 = 用上面那些控件拼出来的人设"></textarea></label>
+    <label style="margin-top:12px">自由描述（优先级高于上面的选项）<textarea id="text" maxlength="300" placeholder="例如：回复别超过两句，别用省略号，说话直一点"></textarea></label>
+    <label style="margin-top:12px">自定义提示词（替换角色设定，群聊指代和准确回答规则始终保留）<textarea id="customPrompt" maxlength="6000" style="min-height:160px" placeholder="粘贴完整提示词；留空 = 用上面的身份和表达控件拼出人格"></textarea></label>
     <p class="hint" id="customNotice"></p>
     <div class="row" style="margin-top:6px">
       <button type="button" class="btn" id="clearCustom">清空自定义提示词（改回用上面的控件）</button>
@@ -130,38 +118,22 @@
     <p class="hint" id="presetMsg"></p>
   </div>
 
-  <div class="card">
-    <h2>上下文 / 记忆长度</h2>
-    <label>私聊上下文：<span class="val" id="htVal">200</span> 条
-      <input type="range" id="historyTurns" min="4" max="400" step="2" />
-    </label>
-    <label style="margin-top:12px">群聊上下文：<span class="val" id="ghtVal">150</span> 条
-      <input type="range" id="groupHistoryTurns" min="2" max="300" step="2" />
-    </label>
-    <p class="hint">这里按消息条数计算，不是问答轮数；条数越多，耗时和模型费用越高。默认私聊 200、群聊 150，上限 400 / 300。</p>
+  <div class="card" id="abstractRuntimeCard">
+    <h2>抽象表达 · 当前生效状态</h2>
+    <div class="grid2">
+      <label>模式 <output id="abstractMode" class="val">读取中…</output></label>
+      <label>规则版本 <output id="abstractRuleVersion" class="val">读取中…</output></label>
+      <label>实际生效路径 <output id="abstractPromptPath" class="val">读取中…</output></label>
+      <label>系统提示词 <output id="abstractPromptIncluded" class="val">读取中…</output></label>
+    </div>
+    <p class="hint" id="abstractRuleSummary">正在读取当前运行规则…</p>
+    <p class="hint">抽象会按场合启用：严肃、求助、故障和你说“别玩梗”时会自动收起。</p>
   </div>
 
-  <div class="card">
-    <h2>人味 / 能力开关</h2>
-    <div class="row">
-      <label class="chk"><input type="checkbox" id="emotions" /> 有情绪（会开心、委屈、犯困）</label>
-      <label class="chk"><input type="checkbox" id="proactive" /> 会主动关心 / 找话题</label>
-      <label class="chk"><input type="checkbox" id="opinions" /> 有自己的观点（敢不同意你）</label>
-      <label class="chk"><input type="checkbox" id="links" /> 会读链接</label>
-      <label class="chk"><input type="checkbox" id="freeChat" /> 群聊会主动接话</label>
-    </div>
-    <label style="margin-top:12px">禁言的群（用顿号或逗号分隔，留空=都不禁言）
-      <input type="text" id="mutedGroups" placeholder="例如：鼠标、某个群" />
-    </label>
-  </div>
-
-  <div class="card">
-    <h2>模型</h2>
-    <div class="row">
-      <input type="text" id="model" style="min-width:280px" title="模型名" />
-      <span class="hint" id="modelHint">当前服务：-</span>
-    </div>
-    <p class="hint">常用：deepseek-chat（快）、deepseek-reasoner（更聪明但慢）。改完保存即切换。</p>
+  <div class="card settings-ownership-card">
+    <h2>运行参数统一在高级设置</h2>
+    <p class="hint">回复长度、上下文条数、情绪/主动/观点开关、群聊接话和模型连接都只有一个编辑入口，统一放在「高级设置」。这样保存人格时不会把另一页的旧值覆盖回来。</p>
+    <div class="actions"><a class="btn" href="/advanced">前往高级设置 →</a><a class="btn" href="/debug">去调试台看运行状态 →</a></div>
   </div>
 
   <div class="card">
@@ -187,13 +159,26 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
+function updateAbstractRuntime(p) {
+  const state = p || {};
+  const set = (id, value) => { const el = $(id); if (el) el.textContent = String(value == null ? '未提供' : value); };
+  set('abstractMode', state.abstractMode || (state.abstractEnabled ? '抽象模式开启' : '普通模式'));
+  set('abstractRuleVersion', state.abstractRuleVersion || '未提供');
+  set('abstractPromptPath', state.abstractPromptPath || '未提供');
+  set('abstractPromptIncluded', state.abstractPromptIncluded ? '已注入当前系统提示词' : '未确认');
+  set('abstractRuleSummary', state.abstractRuleSummary || '未提供规则摘要');
+}
+
 function fill(p, llm) {
+  updateAbstractRuntime(p);
   $('name').value = esc(p.name || '');
   $('age').value = p.age || 23;
   $('job').value = esc(p.job || '');
   $('appearance').value = esc(p.appearance || '');
   $('personality').value = esc(p.personality || '');
   $('background').value = esc(p.background || '');
+  $('ownerName').value = esc(p.ownerName || '');
+  $('masterWxids').value = Array.isArray(p.masterWxids) ? p.masterWxids.join('\n') : '';
   // 预设里的 preset 可能是下拉里没有的值（比如「正常」），动态补一个进去，
   // 否则 select 会静默变成空值，看着像「没设置」。
   const presetSel = $('preset');
@@ -205,27 +190,11 @@ function fill(p, llm) {
   }
   presetSel.value = p.preset || '';
   $('emoji').value = p.emoji || '正常';
-  $('privateMaxChars').value = p.privateMaxChars || 140;
-  $('groupMaxChars').value = p.groupMaxChars || 70;
   $('text').value = esc(p.text || '');
   // 自定义提示词必须回填：以前这里漏了，导入预设后框里还是空的，
   // 用户根本看不出预设生效了没有。
   $('customPrompt').value = p.customPrompt || '';
   updateCustomNotice();
-  $('historyTurns').value = p.historyTurns || 200;
-  $('groupHistoryTurns').value = p.groupHistoryTurns || 150;
-  $('htVal').textContent = p.historyTurns || 200;
-  $('ghtVal').textContent = p.groupHistoryTurns || 150;
-  $('emotions').checked = p.emotions !== false;
-  $('proactive').checked = p.proactive !== false;
-  $('opinions').checked = p.opinions !== false;
-  $('links').checked = p.links !== false;
-  $('freeChat').checked = Boolean(p.freeChat);
-  $('mutedGroups').value = (p.mutedGroups || []).join('、');
-  if (llm) {
-    $('model').value = llm.model || '';
-    $('modelHint').textContent = '当前服务：' + (llm.providerLabel || llm.provider || '-');
-  }
 }
 
 /** 自定义提示词一旦有内容，下面那些控件就不再参与生成人设 —— 必须让人看见 */
@@ -270,43 +239,35 @@ function readForm() {
     appearance: $('appearance').value,
     personality: $('personality').value,
     background: $('background').value,
+    ownerName: $('ownerName').value,
+    masterWxids: $('masterWxids').value.split(/[\n,，\s]+/).map((s) => s.trim()).filter(Boolean),
     preset: $('preset').value,
     emoji: $('emoji').value,
     text: $('text').value,
     // 以前漏了这一项：在「自定义提示词」里写什么，点保存都被静默丢弃
     customPrompt: $('customPrompt').value,
-    privateMaxChars: Number($('privateMaxChars').value),
-    groupMaxChars: Number($('groupMaxChars').value),
-    historyTurns: Number($('historyTurns').value),
-    groupHistoryTurns: Number($('groupHistoryTurns').value),
-    emotions: $('emotions').checked,
-    proactive: $('proactive').checked,
-    opinions: $('opinions').checked,
-    links: $('links').checked,
-    freeChat: $('freeChat').checked,
-    mutedGroups: $('mutedGroups').value.split(/[、,，\s]+/).map((x) => x.trim()).filter(Boolean),
   };
 }
 
 async function save() {
-  const body = { ...readForm(), model: $('model').value.trim(), sourcePreset: PREVIEW_PRESET || '' };
+  const body = { ...readForm(), sourcePreset: PREVIEW_PRESET || '' };
   $('saveHint').textContent = '保存中…';
-  const r = await fetch('/api/persona', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const d = await r.json();
-  if (d.ok) {
+  try {
+    const r = await fetch('/api/persona', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
     fill(d.persona, d.llm);
     showSourcePreset(d.persona);
+    PREVIEW_PRESET = d.persona.sourcePreset || '';
     $('saveHint').textContent = '已保存 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
     $('presetAutoHint').textContent = PREVIEW_PRESET ? `已保存，当前生效：${PREVIEW_PRESET}` : '';
     toast('已保存，立即生效');
-  } else {
-    $('saveHint').textContent = '保存失败：' + (d.error || '未知错误');
-    toast('保存失败');
+  } catch (e) {
+    $('saveHint').textContent = '保存失败：' + (e && e.message ? e.message : e);
+    toast('保存失败：' + (e && e.message ? e.message : e));
   }
 }
 
-$('historyTurns').addEventListener('input', (e) => { $('htVal').textContent = e.target.value; });
-$('groupHistoryTurns').addEventListener('input', (e) => { $('ghtVal').textContent = e.target.value; });
 $('customPrompt').addEventListener('input', updateCustomNotice);
 $('btnSave').addEventListener('click', save);
 
@@ -395,10 +356,19 @@ async function loadPresetsAndPreview() {
 
 loadPresetsAndPreview();
 $('btnReset').addEventListener('click', async () => {
-  if (!confirm('恢复默认？所有自定义（性格、语态、上下文、开关）都会清空。')) return;
-  const r = await fetch('/api/persona', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reset: true }) });
-  const d = await r.json();
-  if (d.ok) { fill(d.persona, d.llm); toast('已恢复默认'); }
+  if (!confirm('恢复默认？所有自定义人格内容都会清空。')) return;
+  try {
+    const r = await fetch('/api/persona', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reset: true }) });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    PREVIEW_PRESET = d.persona.sourcePreset || '';
+    fill(d.persona, d.llm);
+    showSourcePreset(d.persona);
+    $('presetAutoHint').textContent = '';
+    toast('已恢复默认');
+  } catch (e) {
+    toast('恢复失败：' + (e && e.message ? e.message : e));
+  }
 });
 
 load();

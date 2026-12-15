@@ -172,7 +172,7 @@ class Store {
     const sess = this.ensureSession(key);
     const entry = {
       role: message.role === 'assistant' ? 'assistant' : 'user',
-      name: trimText(message.name || (message.role === 'assistant' ? '鲸鲸' : '群友'), 60),
+      name: trimText(message.name || (message.role === 'assistant' ? '鲲鲲' : '群友'), 60),
       uid: message.uid ? String(message.uid).slice(0, 100) : '',
       text: trimText(message.text),
       ts: Number(message.ts) || Date.now(),

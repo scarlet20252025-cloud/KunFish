@@ -83,7 +83,7 @@ function buildMemeThread(history, currentMessage, nowMs = Date.now()) {
   if (last && last.text.trim() === current.text.trim() && ((current.msgId && last.msgId === current.msgId) || (currentUid && last.uid === currentUid))) events.pop();
   events = events.slice(-MAX_EVENTS);
 
-  const explicitReply = Boolean(currentMessage && (currentMessage.atMe || currentMessage.replyToBot || currentMessage.nameAddressed || currentMessage.replyToName || currentMessage.replyToUserId));
+  const explicitReply = Boolean(currentMessage && (currentMessage.atMe || currentMessage.replyToBot || currentMessage.nameAddressed || currentMessage.replyToName || currentMessage.replyToUserId || currentMessage.engaged === true));
   const currentStrong = TOPIC_FAMILIES.find((family) => familyMatches(current.text, family, false) === 'strong') || null;
   const currentWeakFamily = TOPIC_FAMILIES.find((family) => familyMatches(current.text, family, true) === 'weak') || null;
 
@@ -121,9 +121,9 @@ function buildMemeThread(history, currentMessage, nowMs = Date.now()) {
     const bridgedByWeak = intervening.some((event) => familyMatches(event.text, family, true) === 'weak');
     const sameTopicStrong = currentStrong && currentStrong.id === family.id;
     const userContinued = intervening.some((event) => event.role === 'user');
-    const allowed = sameTopicStrong || (explicitReply && recent && !anchorMessageIsCurrentSender && (
-      currentIsWeak || hasReplyEdge || bridgedByWeak || isShortContinuation(current.text) && userContinued
-    ));
+    const allowed = sameTopicStrong || (explicitReply && recent && (!anchorMessageIsCurrentSender || currentMessage.engaged === true || currentMessage.atMe === true || currentMessage.replyToBot === true || currentMessage.replyToName || currentMessage.replyToUserId) && (
+      currentIsWeak || hasReplyEdge || bridgedByWeak || isShortContinuation(current.text) && userContinued ||
+      anchorMessageIsCurrentSender && (currentMessage.atMe === true || currentMessage.replyToBot === true) && isShortContinuation(current.text)    ));
     if (allowed) {
       chain = makeChain(events, anchorIndex);
       reason = sameTopicStrong ? 'current-strong-anchor' : (currentIsWeak ? 'weak-current-anchored' : 'explicit-cross-speaker-followup');

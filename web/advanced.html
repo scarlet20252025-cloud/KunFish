@@ -42,46 +42,21 @@
   .tag { display:inline-block; padding:1px 8px; border-radius:99px; font-size:11.5px; border:1px solid var(--line); color:var(--dim); }
   .tag.ok { color:var(--ok); border-color:rgba(127,240,192,.35); }
   .count { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+  .now { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 0 12px; font-size:12.5px; color:var(--dim); }
+  .now .mono { color:var(--text); word-break:break-all; }
+  details.more { margin-top:14px; border-top:1px solid var(--line); padding-top:10px; }
+  details.more > summary { cursor:pointer; font-size:13px; color:var(--cyan); padding:4px 0 10px; }
+  details.more[open] > summary { margin-bottom:10px; }
 </style>
-<script>
-(function () {
-  var KEY = 'wgToken';
-  try { var mm = location.search.match(/[?&]token=([^&]+)/); if (mm) { localStorage.setItem(KEY, decodeURIComponent(mm[1])); } } catch (e) {}
-  fetch('/api/auth/token', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-    if (j && j.ok && j.token && !localStorage.getItem(KEY)) { localStorage.setItem(KEY, j.token); }
-  }).catch(function () {});
-  var origFetch = window.fetch;
-  window.fetch = function (url, opts) {
-    opts = opts || {};
-    var m = (opts.method || 'GET').toUpperCase();
-    if (m !== 'GET' && m !== 'HEAD') {
-      var t = localStorage.getItem(KEY) || '';
-      if (t) {
-        if (opts.headers instanceof Headers) { opts.headers.set('x-bot-token', t); }
-        else { opts.headers = opts.headers || {}; opts.headers['x-bot-token'] = t; }
-      }
-    }
-    return origFetch(url, opts);
-  };
-  document.addEventListener('DOMContentLoaded', function () {
-    var b = document.getElementById('tokBtn');
-    if (!b) return;
-    b.addEventListener('click', function (e) {
-      e.preventDefault();
-      var cur = localStorage.getItem(KEY) || '';
-      var v = prompt('访问令牌（本机页面会自动获取；远程访问请手动填写）', cur);
-      if (v !== null) { localStorage.setItem(KEY, v.trim()); alert(v.trim() ? '令牌已保存' : '令牌已清除'); }
-    });
-  });
-})();
-</script>
-<link rel="stylesheet" href="/assets/whale.css" />
-<script src="/assets/whale-nav.js"></script>
+
+<link rel="stylesheet" href="/assets/whale.css?v=20261114-0229" />
+<script src="/assets/whale-auth.js?v=20261114-0229"></script>
+<script src="/assets/whale-nav.js?v=20261114-0229"></script>
 </head>
 <body>
 <header>
   <h1>⚙️ 鲲鲲高级设定</h1>
-  <small>人格核心 + 开关 + 群聊礼仪 · 保存即生效</small>
+  <small>模型连接 + 运行参数 + 桥接诊断 · 人格请在调教台维护</small>
   <span class="spacer"></span>
   <a href="#" id="tokBtn" title="设置访问令牌">🔑 令牌</a>
   <a href="/">← 回聊天</a>
@@ -109,72 +84,45 @@
     </div>
   </div>
 
-  <div class="card">
-    <h2>① 人格核心（customPrompt 原文）</h2>
-    <div class="sub">这是真正决定她怎么说话的那段文字，优先级最高。调教台只覆盖结构化字段，这里是全文。</div>
-    <div class="row">
-      <label>customPrompt <span class="count" id="cpCount">0 / 6000</span></label>
-      <textarea id="customPrompt" rows="16" maxlength="6000" placeholder="留空则用结构化人格字段拼装"></textarea>
-      <div class="hint">改完点最下方「保存全部」。下一条消息就生效，不用重启。</div>
-    </div>
-    <div class="row">
-      <label>称呼你（ownerName，只认一个真源）</label>
-      <input type="text" id="ownerName" maxlength="40" placeholder="主人" />
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>② 功能开关</h2>
-    <div class="sub">关掉之后她就彻底不用这些能力。</div>
+  <div class="card" id="personaRuntimeCard">
+    <h2>人格运行摘要</h2>
+    <div class="sub">人格只有一个编辑入口。请到「鲲鲲调教台」维护身份、关系、表达方式、幽默和抽象程度；高级设置只显示当前生效摘要。</div>
     <div class="grid2">
-      <div>
-        <div class="chk"><input type="checkbox" id="emotions" /><span>情绪表达</span></div>
-        <div class="chk"><input type="checkbox" id="proactive" /><span>主动关心</span></div>
-        <div class="chk"><input type="checkbox" id="opinions" /><span>有自己的观点</span></div>
-      </div>
-      <div>
-        <div class="chk"><input type="checkbox" id="links" /><span>分享链接/视频</span></div>
-        <div class="chk"><input type="checkbox" id="freeChat" /><span>群里自由接话（不 @ 也回）</span></div>
-        <div class="chk"><input type="checkbox" id="masterRoast" /><span>敢吐槽主人</span></div>
-      </div>
+      <div><label>人格来源</label><span class="tag" id="personaSource">读取中…</span></div>
+      <div><label>最近保存</label><span class="tag" id="personaSavedAt">—</span></div>
+      <div><label>当前预设</label><span class="tag" id="personaPreset">—</span></div>
+      <div><label>自定义提示词</label><span class="tag" id="personaPromptState">—</span></div>
     </div>
+    <div class="bar"><a href="/persona">打开唯一人格编辑入口 →</a></div>
   </div>
 
-  <div class="card">
+  <div class="card" id="runtimeSettingsCard">
     <h2>③ 回复长度与上下文</h2>
-    <div class="sub">闲聊可自然短；攻略、教程、数据分析等认真问题按需要写完整，不会因为字数上限被截断。</div>
+    <div class="sub">这里维护运行参数；人格内容请到「鲲鲲调教台」修改。闲聊可自然短，攻略、教程、数据分析等认真问题按需要写完整。</div>
     <div class="grid2">
       <div class="row"><label>私聊闲聊单条参考字数（40–800）</label><input type="number" id="privateMaxChars" min="40" max="800" /></div>
       <div class="row"><label>群聊闲聊单条参考字数（20–300）</label><input type="number" id="groupMaxChars" min="20" max="300" /></div>
       <div class="row"><label>私聊历史轮数（4–400）</label><input type="number" id="historyTurns" min="4" max="400" /></div>
       <div class="row"><label>群聊历史轮数（2–300）</label><input type="number" id="groupHistoryTurns" min="2" max="300" /></div>
     </div>
+    <div class="bar"><button class="primary" id="saveRuntimeBtn" type="button">💾 保存运行参数</button><span class="count" id="runtimeStateMsg"></span></div>
   </div>
 
   <div class="card">
-    <h2>④ 群聊礼仪（只读，改参数在调教台）</h2>
-    <div class="sub">这些参数来自 config.json 的 group 段。</div>
+    <h2>④ 群聊礼仪</h2>
+    <div class="sub">这些是群聊运行参数；人格表达仍由「鲲鲲调教台」统一维护。</div>
     <div class="grid2">
-      <div><label>需要 @ 才回</label><span class="tag" id="gRequireAt">—</span></div>
-      <div><label>冷却时间（秒）</label><span class="tag" id="gCooldown">—</span></div>
-      <div><label>每小时最多回复</label><span class="tag" id="gMaxPerHour">—</span></div>
-      <div><label>自由接话概率</label><span class="tag" id="gFreeChance">—</span></div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>⑤ 认主名单（wxid）</h2>
-    <div class="sub">只有名单里的 wxid 被当成主人。改完保存。</div>
-    <div class="row">
-      <label>wxids（每行一个，或逗号分隔）</label>
-      <textarea id="masterWxids" rows="4" class="mono" placeholder="wxid_xxxxxxxxxxxx"></textarea>
-      <div class="hint" id="masterWarn"></div>
+      <div><label for="gRequireAt">需要 @ 才回</label><div class="chk"><input id="gRequireAt" type="checkbox" /><span>开启</span></div></div>
+      <div><label for="gFreeChat">群里自由接话</label><div class="chk"><input id="gFreeChat" type="checkbox" /><span>允许不 @ 也按概率回复</span></div></div>
+      <div class="row"><label for="gFreeChanceInput">自由接话概率（0–100%）</label><input type="number" id="gFreeChanceInput" min="0" max="100" step="1" /></div>
+      <div><label>冷却时间 / 每小时上限</label><span class="tag" id="gLimits">—</span></div>
     </div>
   </div>
 
   <div class="card" id="modelSettingsCard">
     <h2>⑥ 模型连接与配置</h2>
-    <div class="sub">模型服务、API Key、命名配置与连接测试统一放在这里。测试连接只做临时探测，不保存、不切换当前模型。</div>
+    <div class="sub">选服务 / 读回已保存配置 → 填 Key 与模型名 → 保存。测试连接只做临时探测，不保存、不切换当前模型。</div>
+    <div class="now"><span class="tag">当前生效</span><span class="mono" id="currentModelLabel">读取中…</span></div>
     <div class="grid2">
       <div class="row">
         <label for="provider">模型服务</label>
@@ -182,9 +130,9 @@
         <div class="hint" id="providerHint">正在读取服务列表…</div>
       </div>
       <div class="row">
-        <label for="profileSelect">已保存配置</label>
+        <label for="profileSelect">已保存配置（选中即读回表单）</label>
         <select id="profileSelect"><option value="">兼容现有设置</option></select>
-        <div class="hint">另存为命名配置后，可在这里切换或删除。保存配置不会自动切换当前模型。</div>
+        <div class="hint" id="profileHint">选中会把该配置的服务 / 地址 / 模型读回表单；保存配置不会自动切换当前模型。</div>
       </div>
     </div>
     <div class="bar">
@@ -192,43 +140,48 @@
       <button id="profileDelete" class="danger" type="button">删除所选配置</button>
       <span class="count" id="profileResult"></span>
     </div>
-    <div class="grid2">
-      <div class="row"><label for="profileName">另存配置名称</label><input id="profileName" type="text" maxlength="40" placeholder="例如：DeepSeek Flash" /></div>
-      <div class="row"><label for="profileId">配置标识（字母/数字/-/_）</label><input id="profileId" type="text" maxlength="40" placeholder="deepseek-flash" /></div>
-    </div>
-    <div class="bar"><button id="profileSave" type="button">保存当前表单为配置</button></div>
     <div class="row">
       <label for="apiKey">API Key <span class="count" id="keyState"></span></label>
       <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" />
       <div class="hint" id="keyHelp">Key 只保存在本机 data/settings.json；不会发给除所选模型服务以外的任何地方。</div>
     </div>
     <div class="grid2">
-      <div class="row"><label for="baseUrl">接口地址</label><input id="baseUrl" type="text" spellcheck="false" placeholder="https://…" /><datalist id="modelList"></datalist></div>
-      <div class="row"><label for="model">模型名</label><input id="model" type="text" list="modelList" spellcheck="false" placeholder="deepseek-flash" /></div>
+      <div class="row"><label for="baseUrl">接口地址</label><input id="baseUrl" type="text" spellcheck="false" placeholder="https://…" /></div>
+      <div class="row"><label for="model">模型名</label><input id="model" type="text" list="modelList" spellcheck="false" placeholder="deepseek-flash" /><datalist id="modelList"></datalist></div>
     </div>
-    <div class="grid2">
-      <div class="row"><label for="temperature">俏皮程度 <span class="count" id="tempVal">0.95</span></label><input id="temperature" type="range" min="0.3" max="1.4" step="0.05" value="0.95" /><div class="hint">越高越活泼，建议 0.9 ~ 1.05；太高容易说胡话。</div></div>
-      <div class="row"><label>演示模式</label><div class="chk"><input id="mockMode" type="checkbox" /><span>不调用模型，用内置台词</span></div><div class="hint" id="mockHelp"></div></div>
+    <div class="bar">
+      <button class="primary" id="saveModelSettings" type="button">💾 保存模型设置</button>
+      <button id="btnTest" type="button">测试连接</button>
+      <span class="count" id="testResult"></span>
+      <span class="count" id="modelStateMsg"></span>
     </div>
-    <div class="bar"><button id="btnTest" type="button">测试连接</button><span class="count" id="testResult"></span></div>
-    <div class="row">
-      <label for="visionApiKey">图片识别 · 看图 API Key <span class="count" id="visionState"></span></label>
-      <input id="visionApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="留空 = 沿用已保存的看图 Key" />
-      <div class="hint" id="visionHelp">收到图片时用来看图；留空不改。</div>
-    </div>
-    <div class="bar"><button id="btnVisionTest" type="button">测试看图</button><span class="count" id="visionResult"></span></div>
-    <div class="grid2">
-      <div class="row"><label for="settingsProbeChatType">设置试运行</label><select id="settingsProbeChatType"><option value="private">私聊试运行</option><option value="group">群聊试运行</option></select></div>
-      <div class="row"><label>仅内存试运行</label><button id="settingsProbeToggle" type="button">开启仅内存试运行</button><div class="hint" id="settingsProbeState">生产模式</div></div>
-    </div>
-    <div class="hint">试运行期间保存/切换只影响当前进程内存，不写模型配置与 persona.json；关闭即恢复原参数。</div>
-    <div class="bar"><button class="primary" id="saveModelSettings" type="button">💾 保存模型设置</button><span class="count" id="modelStateMsg"></span></div>
+
+    <details class="more">
+      <summary>其他设置（另存命名配置 / 采样 / 看图 / 试运行）</summary>
+      <div class="grid2">
+        <div class="row"><label for="profileName">另存配置名称</label><input id="profileName" type="text" maxlength="40" placeholder="例如：DeepSeek Flash" /></div>
+        <div class="row"><label for="profileId">配置标识（字母/数字/-/_）</label><input id="profileId" type="text" maxlength="40" placeholder="deepseek-flash" /></div>
+      </div>
+      <div class="bar"><button id="profileSave" type="button">保存当前表单为配置</button></div>
+      <div class="grid2">
+        <div class="row"><label for="temperature">俏皮程度 <span class="count" id="tempVal">0.95</span></label><input id="temperature" type="range" min="0.3" max="1.4" step="0.05" value="0.95" /><div class="hint">越高越活泼，建议 0.9 ~ 1.05；太高容易说胡话。</div></div>
+        <div class="row"><label>演示模式</label><div class="chk"><input id="mockMode" type="checkbox" /><span>不调用模型，用内置台词</span></div><div class="hint" id="mockHelp"></div></div>
+      </div>
+      <div class="row">
+        <label>图片理解能力 <span class="count" id="visionState"></span></label>
+        <div class="hint" id="visionHelp">自动复用上方当前模型、接口地址和 API Key；无需单独填写看图 Key。</div>
+      </div>
+      <div class="bar"><button id="btnVisionTest" type="button">测试当前模型图片能力</button><span class="count" id="visionResult"></span></div>
+      <div class="grid2">
+        <div class="row"><label for="settingsProbeChatType">设置试运行</label><select id="settingsProbeChatType"><option value="private">私聊试运行</option><option value="group">群聊试运行</option></select></div>
+        <div class="row"><label>仅内存试运行</label><button id="settingsProbeToggle" type="button">开启仅内存试运行</button><div class="hint" id="settingsProbeState">生产模式</div></div>
+      </div>
+      <div class="hint">试运行期间保存/切换只影响当前进程内存，不写模型配置与 persona.json；关闭即恢复原参数。</div>
+    </details>
   </div>
 
   <div class="bar">
-    <button class="primary" id="saveBtn">💾 保存全部</button>
     <button id="reloadBtn">↻ 重新读取</button>
-    <button class="danger" id="resetBtn">恢复默认人格</button>
     <span class="count" id="stateMsg"></span>
   </div>
 </main>
@@ -249,30 +202,29 @@
     toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2600);
   }
 
-  function cpCount() {
-    var v = $('customPrompt').value || '';
-    $('cpCount').textContent = v.length + ' / 6000';
-  }
-  $('customPrompt').addEventListener('input', cpCount);
-
-  function fill(p) {
-    $('customPrompt').value = p.customPrompt || '';
-    cpCount();
-    $('ownerName').value = p.ownerName || '';
-    $('emotions').checked = p.emotions !== false;
-    $('proactive').checked = p.proactive !== false;
-    $('opinions').checked = p.opinions !== false;
-    $('links').checked = p.links !== false;
-    $('freeChat').checked = !!p.freeChat;
-    $('masterRoast').checked = !!p.masterRoast;
-    $('privateMaxChars').value = p.privateMaxChars != null ? p.privateMaxChars : 140;
-    $('groupMaxChars').value = p.groupMaxChars != null ? p.groupMaxChars : 70;
-    $('historyTurns').value = p.historyTurns != null ? p.historyTurns : 200;
-    $('groupHistoryTurns').value = p.groupHistoryTurns != null ? p.groupHistoryTurns : 150;
+  // 控制结果要留住：以前 5 秒一次的状态轮询会把「❌ 失败原因」立刻冲掉，
+  // 用户只看到一闪而过的红字，根本不知道后端为什么拒绝。
+  function bridgeMsgLocked() {
+    var msg = $('bridgeControlMsg');
+    if (!msg) return false;
+    if (msg.dataset.busy === '1') return true;
+    return Boolean(msg.dataset.holdUntil && Date.now() < Number(msg.dataset.holdUntil));
   }
 
+  function setBridgeMsg(text, isError) {
+    var msg = $('bridgeControlMsg');
+    if (!msg) return;
+    msg.textContent = text;
+    msg.style.color = isError ? '#ffadad' : '';
+    msg.dataset.holdUntil = String(Date.now() + (isError ? 20000 : 5000));
+  }
+
+  var bridgeStatusInFlight = false;
   function loadBridgeStatus() {
     var msg = $('bridgeControlMsg');
+    // 上一次还没回来就不要再叠一个：状态查询要起外部进程，堆起来会拖慢整机。
+    if (bridgeStatusInFlight) return Promise.resolve();
+    bridgeStatusInFlight = true;
     return fetch('/api/bridge/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'status' }) })
       .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d.ok) throw new Error(d.error || '桥接状态读取失败'); return d; }); })
       .then(function (d) {
@@ -285,27 +237,55 @@
         $('bridgeUia').textContent = b.uia === true ? '正常' : b.uia === false ? '不可用' : '未知';
         $('bridgeHeartbeat').textContent = b.lastSeenSec == null ? '暂无' : b.lastSeenSec + ' 秒前';
         $('bridgeAccount').textContent = b.accountNick || b.account || '未识别';
-        if (msg && !msg.dataset.busy) msg.textContent = '任务 ' + (d.task || snap.taskState || '未知') + ' · PID ' + ((d.pids && d.pids.length) ? d.pids.join(', ') : (snap.processValid ? snap.readyPid : '未确认')) + ' · 看门狗 ' + (d.watchdog || snap.watchdogState || '未知') + (paused ? ' · 已暂停' : '');
+        if (msg && !bridgeMsgLocked()) {
+          msg.style.color = '';
+          msg.textContent = '任务 ' + (d.task || snap.taskState || '未知') + ' · PID ' + ((d.pids && d.pids.length) ? d.pids.join(', ') : (snap.processValid ? snap.readyPid : '未确认')) + ' · 看门狗 ' + (d.watchdog || snap.watchdogState || '未知') + (paused ? ' · 已暂停' : '');
+        }
       })
-      .catch(function (e) { if (msg && !msg.dataset.busy) msg.textContent = '状态读取失败：' + e.message; });
+      .catch(function (e) { if (msg && !bridgeMsgLocked()) { msg.style.color = '#ffadad'; msg.textContent = '状态读取失败：' + e.message; } })
+      .finally(function () { bridgeStatusInFlight = false; });
   }
 
   function controlBridge(action) {
     if (action === 'restart' && !confirm('重启微信桥接？短时间内微信消息监听/发送会暂停，当前对话记忆不会清除。')) return Promise.resolve();
     if (action === 'start' && !confirm('启动微信桥接？请确认微信已登录且主窗口已打开。')) return Promise.resolve();
     var msg = $('bridgeControlMsg');
-    if (msg) { msg.dataset.busy = '1'; msg.textContent = action === 'restart' ? '正在安全重启桥接…' : '正在启动桥接…'; }
+    if (msg) { msg.dataset.busy = '1'; delete msg.dataset.holdUntil; msg.style.color = ''; msg.textContent = action === 'restart' ? '正在安全重启桥接（约需十几秒）…' : '正在启动桥接…'; }
     $('bridgeStartBtn').disabled = true; $('bridgeRestartBtn').disabled = true;
-    return fetch('/api/bridge/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: action, confirm: true }) })
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, 100000) : 0;
+    return fetch('/api/bridge/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: action, confirm: true }),
+        signal: controller ? controller.signal : undefined
+      })
       .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d.ok) throw new Error(d.error || '控制桥接失败'); return d; }); })
-      .then(function (d) { if (msg) msg.textContent = '✅ ' + (action === 'restart' ? '桥接已重启' : '启动命令已完成') + ' · ' + ((d.pids || []).join(', ') || '等待进程'); return loadBridgeStatus(); })
-      .catch(function (e) { if (msg) msg.textContent = '❌ ' + e.message; })
-      .finally(function () { $('bridgeStartBtn').disabled = false; $('bridgeRestartBtn').disabled = false; if (msg) delete msg.dataset.busy; });
+      .then(function (d) {
+        var pids = (d.pids || []).join(', ') || '等待进程';
+        if (d.alreadyRunning) setBridgeMsg('✅ ' + (d.message || '桥接已在运行，无需重复启动'), false);
+        else if (action === 'restart') setBridgeMsg('✅ ' + (d.message || '桥接已重启') + ' · PID ' + pids, false);
+        else setBridgeMsg('✅ 启动命令已完成 · PID ' + pids, false);
+        return loadBridgeStatus();
+      })
+      .catch(function (e) {
+        var reason = e && e.name === 'AbortError'
+          ? '操作超过 100 秒未返回，已停止等待；请点「刷新状态」确认实际结果'
+          : (e && e.message ? e.message : '控制桥接失败');
+        setBridgeMsg('❌ ' + reason, true);
+      })
+      .finally(function () {
+        if (timer) clearTimeout(timer);
+        $('bridgeStartBtn').disabled = false; $('bridgeRestartBtn').disabled = false;
+        if (msg) delete msg.dataset.busy;
+      });
   }
   $('bridgeRefreshBtn').addEventListener('click', loadBridgeStatus);
   $('bridgeStartBtn').addEventListener('click', function () { controlBridge('start'); });
   $('bridgeRestartBtn').addEventListener('click', function () { controlBridge('restart'); });
-  setInterval(loadBridgeStatus, 5000);
+  // 15 秒一次够用；页面在后台时完全停掉，切回来立刻补一次。
+  setInterval(function () { if (!document.hidden) loadBridgeStatus(); }, 15000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) loadBridgeStatus(); });
 
 
   /* ---------------- ⑥ 模型连接与配置 ---------------- */
@@ -333,6 +313,59 @@
     sel.value = data.activeProfileId || '';
   }
 
+  function isLocalBaseUrl(value) {
+    try {
+      var u = new URL(String(value || '').trim());
+      var host = (u.hostname || '').toLowerCase();
+      if (host === 'localhost' || host === '::1' || host === '127.0.0.1') return true;
+      var parts = host.split('.').map(Number);
+      return parts.length === 4 && parts.every(function (x) { return Number.isInteger(x) && x >= 0 && x <= 255; })
+        && (parts[0] === 10 || parts[0] === 127 || (parts[0] === 192 && parts[1] === 168)
+          || (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31));
+    } catch (e) { return false; }
+  }
+
+  function applyKeyExpectation() {
+    var help = $('mockHelp');
+    var base = $('baseUrl');
+    if (!help || !base) return;
+    help.textContent = isLocalBaseUrl(base.value)
+      ? '本机/内网模型地址通常不需要 API Key，保存时可以留空。'
+      : '云端模型通常需要 API Key。';
+  }
+
+  // 模型候选只跟「当前选中的服务」走；切服务、读回命名配置时都要刷新。
+  function refreshModelList() {
+    var meta = ((modelState.settings && modelState.settings.providers) || {})[$('provider').value] || {};
+    $('providerHint').textContent = meta.hint || '';
+    var list = $('modelList');
+    list.textContent = '';
+    (meta.models || []).forEach(function (modelName) {
+      var o = document.createElement('option'); o.value = modelName; list.appendChild(o);
+    });
+  }
+
+  // 「读取选择」：选中已保存的命名配置，就把它的服务/地址/模型/采样度读回表单。
+  // 之前下拉框只用于「设为当前/删除」，选中后表单纹丝不动，用户看不到自己存过什么。
+  function fillFromProfile(id) {
+    var d = modelState.settings;
+    if (!d) return;
+    var profiles = d.modelProfiles || [];
+    var p = null;
+    for (var i = 0; i < profiles.length; i++) { if (profiles[i] && profiles[i].id === id) { p = profiles[i]; break; } }
+    var source = p || { provider: d.provider, baseUrl: d.baseUrl, model: d.model, temperature: d.temperature };
+    $('provider').value = source.provider || 'deepseek';
+    $('baseUrl').value = source.baseUrl || '';
+    $('model').value = source.model || '';
+    if (source.temperature != null) $('temperature').value = source.temperature;
+    $('tempVal').textContent = Number($('temperature').value).toFixed(2).replace(/0$/, '');
+    refreshModelList();
+    applyKeyExpectation();
+    modelOut('profileResult', p
+      ? '已读回「' + p.name + '」：' + p.provider + ' / ' + p.model + (p.hasKey ? '（Key 已存）' : '（未存 Key）') + '；点「设为当前」才切换运行模型'
+      : '已读回运行中的设置');
+  }
+
   function fillProviders(data) {
     var sel = $('provider');
     sel.textContent = '';
@@ -351,15 +384,14 @@
     $('providerHint').textContent = (data.providers[data.provider] || {}).hint || '';
     $('keyState').textContent = data.hasKey ? ('已保存 ' + (data.keyMasked || '')) : '（未配置）';
     var vision = data.vision || {};
-    $('visionState').textContent = vision.configured ? ('已保存 ' + (vision.keyMasked || '')) : '（未配置）';
+    $('visionState').textContent = vision.imageSupport === 'supported' ? '当前模型支持图片' : vision.imageSupport === 'likely' ? '当前模型可能支持图片' : '由当前模型接口决定';
+    $('visionHelp').textContent = vision.hint || '自动复用上方当前模型、接口地址和 API Key；无需单独填写看图 Key。';
     $('apiKey').value = '';
-    $('visionApiKey').value = '';
-    var list = $('modelList');
-    list.textContent = '';
-    ((data.providers[data.provider] || {}).models || []).forEach(function (modelName) {
-      var o = document.createElement('option'); o.value = modelName; list.appendChild(o);
-    });
+    var label = $('currentModelLabel');
+    if (label) label.textContent = (data.providerLabel || data.provider || '未设置') + ' · ' + (data.model || '未设置模型') + ' · ' + (data.baseUrl || '默认地址');
+    refreshModelList();
     renderProfiles(data);
+    applyKeyExpectation();
   }
 
   function modelFormPayload() {
@@ -372,8 +404,6 @@
     };
     var key = $('apiKey').value.trim();
     if (key) { payload.apiKey = key; payload.mock = false; }
-    var visionKey = $('visionApiKey').value.trim();
-    if (visionKey) payload.visionApiKey = visionKey;
     return payload;
   }
 
@@ -416,9 +446,8 @@
 
   function testVision() {
     var out = $('visionResult');
-    var typed = $('visionApiKey').value.trim();
-    out.textContent = '正在测试看图…'; out.style.color = '';
-    return fetch('/api/vision/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(typed ? { apiKey: typed } : {}) })
+    out.textContent = '正在测试当前模型…'; out.style.color = '';
+    return fetch('/api/vision/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (!d.ok) throw new Error(d.error || '看图失败');
@@ -462,19 +491,15 @@
       .finally(function () { btn.disabled = false; });
   }
 
-  $('provider').addEventListener('change', function () {
-    var meta = ((modelState.settings && modelState.settings.providers) || {})[$('provider').value] || {};
-    $('providerHint').textContent = meta.hint || '';
-    var list = $('modelList');
-    list.textContent = '';
-    (meta.models || []).forEach(function (modelName) { var o = document.createElement('option'); o.value = modelName; list.appendChild(o); });
-  });
+  $('provider').addEventListener('change', refreshModelList);
+  $('profileSelect').addEventListener('change', function () { fillFromProfile(this.value); });
   $('temperature').addEventListener('input', function (e) {
     $('tempVal').textContent = Number(e.target.value).toFixed(2).replace(/0$/, '');
   });
   $('apiKey').addEventListener('input', function (e) {
     if (e.target.value.trim()) $('mockMode').checked = false;
   });
+  $('baseUrl').addEventListener('input', applyKeyExpectation);
   $('btnTest').addEventListener('click', testModelConnection);
   $('btnVisionTest').addEventListener('click', testVision);
   $('saveModelSettings').addEventListener('click', saveModelSettings);
@@ -492,104 +517,59 @@
     profileAction('delete', { id: id });
   });
 
+  function saveRuntimeSettings() {
+    var btn = $('saveRuntimeBtn');
+    var msg = $('runtimeStateMsg');
+    var patch = {
+      'chat.privateMaxChars': Number($('privateMaxChars').value),
+      'chat.groupMaxChars': Number($('groupMaxChars').value),
+      'chat.historyTurns': Number($('historyTurns').value),
+      'chat.groupHistoryTurns': Number($('groupHistoryTurns').value),
+      'group.requireAt': $('gRequireAt').checked,
+      'group.freeChat': $('gFreeChat').checked,
+      'group.freeChatChance': Math.max(0, Math.min(100, Number($('gFreeChanceInput').value))) / 100
+    };
+    btn.disabled = true; msg.textContent = '保存中…';
+    return fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ patch: patch }) })
+      .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d.ok) throw new Error(d.error || '保存失败'); return d; }); })
+      .then(function () { msg.textContent = '已保存'; toast('运行参数已保存'); return loadAll(); })
+      .catch(function (e) { msg.textContent = '保存失败：' + e.message; toast('运行参数保存失败：' + e.message, true); })
+      .finally(function () { btn.disabled = false; });
+  }
+
   function loadAll() {
     $('stateMsg').textContent = '读取中…';
     Promise.all([
       fetch('/api/persona', { cache: 'no-store' }).then(function (r) { return r.json(); }),
       fetch('/api/status', { cache: 'no-store' }).then(function (r) { return r.json(); }),
-      fetch('/api/config', { cache: 'no-store' }).then(function (r) { return r.json(); }),
+      fetch('/api/config', { cache: 'no-store' }).then(function (r) { return r.json(); })
     ]).then(function (res) {
-      var per = res[0] || {};
+      var p = (res[0] && res[0].persona) || {};
       var st = res[1] || {};
-      var cfgWrap = res[2] || {};
-      if (per.ok && per.persona) fill(per.persona);
-
-      // 人格真源是 config.json 的 persona；用于补 persona 接口没吐的字段（ownerName / master）
-      var pc = (cfgWrap.config && cfgWrap.config.persona) || {};
-      if (pc.ownerName) $('ownerName').value = pc.ownerName;
-      var mw = (pc.master && pc.master.wxids) || [];
-      $('masterWxids').value = mw.join('\n');
-      var mnames = (pc.master && pc.master.names) || [];
-      $('masterWarn').textContent = mw.length
-        ? ('已配置 ' + mw.length + ' 个 wxid' + (mnames.length ? '（称呼：' + mnames.join('/') + '）' : ''))
-        : '⚠ 名单为空，谁都不会被当成主人';
-      $('masterWarn').style.color = mw.length ? '' : 'var(--warn)';
-
-      var g = st.group || {};
-      $('gRequireAt').textContent = g.requireAt ? '是（必须 @）' : '否';
-      $('gRequireAt').className = 'tag ' + (g.requireAt ? 'ok' : '');
-      $('gCooldown').textContent = (g.cooldownSec != null ? g.cooldownSec + ' 秒' : '—');
-      $('gMaxPerHour').textContent = (g.maxRepliesPerHour != null ? g.maxRepliesPerHour + ' 条/时' : '—');
-      $('gFreeChance').textContent = (g.freeChat ? (g.freeChatChance || 0) + '%' : '关');
-
+      var cfg = (res[2] && res[2].config) || {};
+      var chat = cfg.chat || {};
+      var g = st.group || cfg.group || {};
+      $('personaSource').textContent = p.source || 'data/persona.json';
+      $('personaSavedAt').textContent = p.savedAt ? new Date(p.savedAt).toLocaleString('zh-CN', { hour12: false }) : '尚未记录';
+      $('personaPreset').textContent = p.sourcePreset || '结构化人格';
+      $('personaPromptState').textContent = p.customPrompt ? '自定义提示词 · ' + String(p.customPrompt).length + ' 字' : '结构化字段';
+      $('privateMaxChars').value = chat.privateMaxChars == null ? '' : chat.privateMaxChars;
+      $('groupMaxChars').value = chat.groupMaxChars == null ? '' : chat.groupMaxChars;
+      $('historyTurns').value = chat.historyTurns == null ? '' : chat.historyTurns;
+      $('groupHistoryTurns').value = chat.groupHistoryTurns == null ? '' : chat.groupHistoryTurns;
+      $('gRequireAt').checked = Boolean(g.requireAt);
+      $('gFreeChat').checked = Boolean(g.freeChat);
+      $('gFreeChanceInput').value = Math.round(Number(g.freeChatChance || 0) * 100);
+      $('gLimits').textContent = (g.cooldownSec == null ? '—' : g.cooldownSec + ' 秒冷却') + ' · ' + (g.maxRepliesPerHour == null ? '—' : g.maxRepliesPerHour + ' 条/时');
       $('stateMsg').textContent = '已读取 · ' + (st.name || '') + ' v' + (st.version || '');
     }).catch(function (e) {
       $('stateMsg').textContent = '';
-      toast('读取失败：' + e.message, true);
+      toast('读取运行摘要失败：' + e.message, true);
     });
   }
 
-  function saveAll() {
-    var wxids = $('masterWxids').value.split(/[\n,，\s]+/).map(function (s) { return s.trim(); }).filter(Boolean);
-    var body = {
-      customPrompt: $('customPrompt').value,
-      emotions: $('emotions').checked,
-      proactive: $('proactive').checked,
-      opinions: $('opinions').checked,
-      links: $('links').checked,
-      freeChat: $('freeChat').checked,
-      masterRoast: $('masterRoast').checked,
-      privateMaxChars: Number($('privateMaxChars').value),
-      groupMaxChars: Number($('groupMaxChars').value),
-      historyTurns: Number($('historyTurns').value),
-      groupHistoryTurns: Number($('groupHistoryTurns').value),
-    };
-    var owner = $('ownerName').value.trim();
-    $('saveBtn').disabled = true;
-    $('stateMsg').textContent = '保存中…';
-
-    var tasks = [
-      fetch('/api/persona', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-        .then(function (r) { return r.json(); }),
-    ];
-    if (owner) {
-      tasks.push(fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userName: owner }) })
-        .then(function (r) { return r.json(); }));
-    }
-    tasks.push(fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ patch: { 'persona.master.wxids': wxids } }) })
-      .then(function (r) { return r.json(); }));
-
-    Promise.all(tasks).then(function (rs) {
-      var bad = rs.filter(function (x) { return !x || x.ok === false; });
-      $('saveBtn').disabled = false;
-      if (bad.length) {
-        toast('部分保存失败：' + (bad[0] && bad[0].error || '未知错误'), true);
-        $('stateMsg').textContent = '保存失败';
-      } else {
-        toast('✅ 已保存，下一条消息就生效');
-        $('stateMsg').textContent = '已保存 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
-      }
-    }).catch(function (e) {
-      $('saveBtn').disabled = false;
-      $('stateMsg').textContent = '保存失败';
-      toast('保存失败：' + e.message, true);
-    });
-  }
-
-  function resetPersona() {
-    if (!confirm('确定恢复默认人格？当前 customPrompt 会被清空。')) return;
-    fetch('/api/persona', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reset: true }) })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (d.ok) { toast('已恢复默认人格'); loadAll(); }
-        else toast(d.error || '恢复失败', true);
-      })
-      .catch(function (e) { toast('恢复失败：' + e.message, true); });
-  }
-
-  $('saveBtn').addEventListener('click', saveAll);
+  $('saveRuntimeBtn').addEventListener('click', saveRuntimeSettings);
   $('reloadBtn').addEventListener('click', loadAll);
-  $('resetBtn').addEventListener('click', resetPersona);
 
   loadAll();
   loadModelSettings();

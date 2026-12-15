@@ -23,6 +23,7 @@
 """
 
 import json
+import math
 import random
 import re
 import urllib.parse
@@ -35,6 +36,7 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 import sys
 import subprocess
 import threading
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import time
 import uuid
@@ -122,6 +124,8 @@ try:
     QUOTE_COOLDOWN_SEC = float(_wechat.get("quoteCooldownSec", 90))
     _last_msg_at = {}
     _last_quote_at = {}
+    # 微信用户常把一句话拆成多个单字发送；短窗口内先拼接，再交给一次模型请求。
+    _aggregated_skip = set()
 
     def should_quote(chat):
         """判断这条回复要不要引用对方的消息。隔得远才引用，近的不引用。"""
@@ -606,6 +610,29 @@ try:
 except Exception:
     pass
 
+# —— 图片直传（让主模型自己看图，而不是先转写成一段文字）——
+# 默认开启：图片随 /webhook 一起发给服务端，人格、语气、上下文都在同一次生成里。
+# 长截图会切成多段，**每一段都作为独立画面直传**（不再退回 OCR 转写）；
+# 只有拿不到像素、或主模型明确不支持图片时，才用 /api/vision 的文字描述兜底。
+DIRECT_IMAGE_ENABLED = True
+DIRECT_IMAGE_MAX_SIDE = 1280
+DIRECT_IMAGE_MAX_PARTS = 6
+try:
+    _img_cfg = (_cfg.get("chat") or {})
+    DIRECT_IMAGE_ENABLED = bool(_img_cfg.get("directImage", True))
+    DIRECT_IMAGE_MAX_SIDE = int(_img_cfg.get("directImageMaxSide", 1280) or 1280)
+    DIRECT_IMAGE_MAX_PARTS = min(6, max(1, int(_img_cfg.get("directImageMaxParts", 6) or 6)))
+except Exception:
+    pass
+
+# 微信视频默认不落盘，要「点开」才下载原文件。开启后桥接会打开会话、
+# 双击最后一条视频消息、等 mp4 落盘再抽帧；失败回退到封面兜底，不猜内容。
+AUTO_PLAY_VIDEO = True
+try:
+    AUTO_PLAY_VIDEO = bool((_cfg.get("chat") or {}).get("autoPlayVideo", True))
+except Exception:
+    pass
+
 
 def asr_transcribe(wav_bytes, api_key, model, base_url, timeout=90):
     """把 wav 字节交给语音识别接口，返回文字；失败抛异常或返回空串。"""
@@ -663,10 +690,15 @@ def is_system_notice(username, nickname, content):
     return False
 
 
-def duplicate_guard(chat_username, sender, content):
-    """同一人 45 秒内重复同一句 → 不再回（微信重投/通知刷屏）。"""
+def duplicate_guard(chat_username, sender, content, message_id=None):
+    """同一人 45 秒内重复**同一条消息** → 不再回（微信重投/通知刷屏）。
+
+    不能只按正文去重：引用不同图片时正文可能一模一样（都是「（回复…（一张图片））@鲲鲲 这是什么」），
+    只比文字会把第二条正常消息误杀。有消息 id 时以 id 为准，没有才退回正文。
+    """
     now = time.time()
-    key = (str(chat_username or ""), str(sender or ""), str(content or "").strip())
+    ident = str(message_id).strip() if message_id else str(content or "").strip()
+    key = (str(chat_username or ""), str(sender or ""), ident)
     with _guard_lock:
         last = _recent_dup.get(key, 0)
         _recent_dup[key] = now
@@ -876,16 +908,60 @@ def main():
         import faulthandler
 
         try:
-            _hang_file = open(os.path.join(ROOT, "data", "bridge-hang.log"), "a", encoding="utf-8")
-            faulthandler.dump_traceback_later(40, repeat=True, file=_hang_file)
-            boot("已开启卡死堆栈转储（40s）")
+            # 注意 faulthandler.dump_traceback_later 是「每 N 秒无条件采样一次」，
+            # 不是「卡死才写」。以前设成 40s 且不封顶，两天就堆到 90MB（实测 11-15）。
+            # 现在：180s 采一次 + 启动时超过 4MB 轮转 + 运行时超过 8MB 自动截断。
+            # 桥接自己的行为日志（wechat-bridge-4x.log）也是每次 append 打开的，
+            # 启动时顺手轮转一次，避免常年累月只涨不降。
+            try:
+                _own_log = os.path.join(ROOT, "data", "wechat-bridge-4x.log")
+                if os.path.isfile(_own_log) and os.path.getsize(_own_log) > 8 * 1024 * 1024:
+                    os.replace(_own_log, _own_log + ".1")
+                    boot("wechat-bridge-4x.log 超过 8MB，已轮转为 .1")
+            except OSError:
+                pass
+
+            _hang_path = os.path.join(ROOT, "data", "bridge-hang.log")
+            try:
+                if os.path.isfile(_hang_path) and os.path.getsize(_hang_path) > 4 * 1024 * 1024:
+                    _bak = _hang_path + ".1"
+                    try:
+                        os.replace(_hang_path, _bak)
+                    except OSError:
+                        os.remove(_hang_path)
+                    boot("bridge-hang.log 超过 4MB，已轮转为 .1")
+            except OSError:
+                pass
+            _hang_file = open(_hang_path, "a", encoding="utf-8")
+
+            def _cap_hang_log(path, cap_bytes=8 * 1024 * 1024):
+                while True:
+                    try:
+                        if os.path.getsize(path) > cap_bytes:
+                            os.truncate(path, 0)
+                            with open(path, "a", encoding="utf-8") as _f:
+                                _f.write("==== %s 超过 8MB，已截断 ====\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+                    except Exception:
+                        pass
+                    time.sleep(30)
+
+            threading.Thread(target=_cap_hang_log, args=(_hang_path,), daemon=True).start()
+            faulthandler.dump_traceback_later(180, repeat=True, file=_hang_file)
+            boot("已开启卡死堆栈采样（180s，上限 8MB）")
         except Exception:
             pass
 
         # 原生崩溃（0xC0000005）发生时，让 faulthandler 尽量在死前吐出当时正在跑哪句，
         # 写进 data/bridge-crash.log。能吐出来就省得猜是 UIA 还是别的什么崩的。
         try:
-            _crash_file = open(os.path.join(ROOT, "data", "bridge-crash.log"), "a", encoding="utf-8")
+            _crash_path = os.path.join(ROOT, "data", "bridge-crash.log")
+            try:
+                if os.path.isfile(_crash_path) and os.path.getsize(_crash_path) > 4 * 1024 * 1024:
+                    os.replace(_crash_path, _crash_path + ".1")
+                    boot("bridge-crash.log 超过 4MB，已轮转为 .1")
+            except OSError:
+                pass
+            _crash_file = open(_crash_path, "a", encoding="utf-8")
             _crash_file.write("\n==== %s 进程启动（pid=%d）====\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))
             _crash_file.flush()
             faulthandler.enable(file=_crash_file, all_threads=True)
@@ -1180,6 +1256,12 @@ def main():
     fail_streak = {}
     self_wxid = db.wxid
     SEND_STATE = {"active": False, "start": 0.0}
+    # 正在处理的消息：msg key -> (开始时间, 简述)。
+    # 存在的意义：UIA 的看图/切会话调用会整段卡死（2026-11-20 15:40 卡在
+    # _download_original_without_save，进程活着、心跳停了 8 小时）。SEND_STATE 只管「发送」，
+    # 管不到看图这种前置步骤，所以单独记一份，由 send_watchdog 一并兜底。
+    TASK_STATE = {"running": {}}
+    task_lock = threading.Lock()
 
     # ---------- 多账号：把「读」和「发」钉在同一个号上 ----------
     # 微信 4.x 一个号一个进程，每个进程的主窗标题都叫「微信」。老逻辑按窗口面积挑，
@@ -2658,45 +2740,136 @@ def main():
                 log("@ 成员异常：", repr(e))
         return False
 
-    def describe_image(msg):
+    def _download_original_without_save(msg, image_tag):
+        """只请求微信查看原图；绝不调用 media.py 的 Explorer 保存兜底。"""
+        media = _get_media()
+        original_save = getattr(media, "_save_via_button", None)
+        if not callable(original_save):
+            log("原图路径不可用：media.py 没有可屏蔽的保存回退：msg_id=%s" % image_tag)
+            return None
+
+        def blocked_save(*_args, **_kwargs):
+            log("原图仍未落盘，已跳过 Explorer 保存回退：msg_id=%s" % image_tag)
+            return None
+
+        chat_name = msg.get("chat_title") or display_name(msg.get("username") or "")
+        try:
+            media._save_via_button = blocked_save
+            log("本地没有 full 文件，尝试仅查看原图：msg_id=%s" % image_tag)
+            with gui_lock:
+                return media.download_image_original(
+                    msg.get("username") or "", int(msg.get("local_id")),
+                    chat_name=chat_name or None,
+                    timeout=18.0,
+                    scroll=True,
+                    shard=msg.get("shard"),
+                )
+        except Exception as _e:
+            log("仅查看原图失败：msg_id=%s error=%r" % (image_tag, _e))
+            return None
+        finally:
+            try:
+                media._save_via_button = original_save
+            except Exception:
+                pass
+
+    def prepare_image_parts(msg):
+        """下载并解码微信图片，返回 (parts, mime, tag, visible)。
+
+        只负责把图片弄成可以发送的字节，不调用任何视觉接口。
+        describe_image（文字描述兜底）和 direct_image_payload（直传给主模型）共用这一份，
+        避免两条路径各自下载、各自转码，出现「一边能看一边看不到」。
+        """
+        _image_tag = ""
+        _has_visible_pixels = False
         try:
             import base64
             user = msg.get("username") or ""
             lid = msg.get("local_id")
             shard = msg.get("shard")
-            if not user or lid is None:
-                return ""
-            # 先用完整图（原图 > 压缩版），别拿缩略图去识别；两档都没有才退回 best
+            _image_tag = "%s:%s:%s" % (user, shard or "-", lid if lid is not None else "-")
+            log("图片链路开始：msg_id=%s tier=full(non-thumb)" % _image_tag)
+            if not user or not lid:
+                log("图片链路失败：msg_id=%s reason=missing_user_or_local_id" % _image_tag)
+                return [], "", _image_tag, False
+            # 只用本机非缩略档位：original 只接受 _h.dat，绝不回退 best（best 允许 _t.dat）。
+            # 微信数据库事件可能早于图片文件落盘，短暂等待后重试；仍没有完整原图才安全放弃。
             path = None
-            for _tier in ("full", "best"):
+            _used_safe_original = False
+            for _download_attempt, _wait in enumerate((0.0, 0.45, 1.0), 1):
+                if _wait:
+                    log("图片完整原图尚未就位：msg_id=%s，等待 %.2fs 后重试 %d/3" % (_image_tag, _wait, _download_attempt))
+                    time.sleep(_wait)
                 try:
-                    path = _get_media().download_image(user, int(lid), tier=_tier, shard=shard)
+                    path = _get_media().download_image(user, int(lid), tier="full", shard=shard)
                 except Exception as _e:
-                    log("图片下载失败（tier=%s）：%r" % (_tier, _e))
-                    path = None
-                if path:
-                    log("图片档位：%s → %d KB" % (_tier, os.path.getsize(path) // 1024))
+                    log("图片下载失败（tier=full，attempt=%d）：%r" % (_download_attempt, _e))
+                if path and os.path.isfile(path) and os.path.getsize(path) > 0:
                     break
-            # 安全边界：不调用 download_image_original()。该方法会操作微信预览和系统“保存为”对话框，
-            # 桌面焦点异常时可能把按键发给资源管理器。只识别本地已有缓存；缺图时安全降级。
-            try:
-                _sz0 = os.path.getsize(path) if path else 0
-            except Exception:
-                _sz0 = 0
-            if (not path) or (_sz0 and _sz0 < 50 * 1024):
-                log("图片本机档位偏小/缺失（%d KB），跳过桌面原图下载，仅使用本地缓存" % (_sz0 // 1024))
-            if not path:
-                log("图片取不到本地文件")
-                return ""
+            if path:
+                try:
+                    _sz0 = os.path.getsize(path)
+                except Exception:
+                    _sz0 = 0
+                log("图片档位：full(non-thumb) → %d KB" % (_sz0 // 1024))
+            else:
+                path = _download_original_without_save(msg, _image_tag)
+                if path and os.path.isfile(path) and os.path.getsize(path) > 0:
+                    try:
+                        _sz0 = os.path.getsize(path)
+                    except Exception:
+                        _sz0 = 0
+                    log("图片档位：original(_h.dat，未使用保存回退) → %d KB" % (_sz0 // 1024))
+                else:
+                    log("图片跳过：msg_id=%s reason=no_full_image_no_safe_original" % _image_tag)
+                    return [], "", _image_tag, False
             with open(path, "rb") as f:
                 raw = f.read()
             if len(raw) > 8 * 1024 * 1024:
-                log("图片太大，跳过")
-                return ""
+                log("图片链路失败：msg_id=%s reason=too_large bytes=%d" % (_image_tag, len(raw)))
+                return [], "", _image_tag, False
+            # 先检查普通 full 档是否真的有可见像素；微信的 .dat 有时只是空白预览。
+            # 若无像素，只再走一次已屏蔽 Explorer 保存回退的安全原图路径。
+            if not _used_safe_original:
+                try:
+                    from PIL import Image as _ProbeImage
+                    import io as _ProbeIO
+                    _probe = _ProbeImage.open(_ProbeIO.BytesIO(raw)).convert("RGB")
+                    _probe_extrema = _probe.getextrema()
+                    _probe_visible = any((hi - lo) > 12 or lo < 235 for lo, hi in _probe_extrema)
+                except Exception:
+                    _probe_visible = True
+                if not _probe_visible:
+                    log("图片 full 档解密后无可见像素，尝试安全查看原图：msg_id=%s" % _image_tag)
+                    _safe_path = _download_original_without_save(msg, _image_tag)
+                    if _safe_path and os.path.isfile(_safe_path) and os.path.getsize(_safe_path) > 0:
+                        path = _safe_path
+                        _used_safe_original = True
+                        with open(path, "rb") as f:
+                            raw = f.read()
+                        log("图片档位：safe-original-after-blank-full → %d KB" % (len(raw) // 1024))
+                    else:
+                        log("图片跳过：msg_id=%s reason=blank_full_no_safe_original" % _image_tag)
+                        return [], "", _image_tag, False
             # 关键：按文件头判断真实格式。微信 4.x 的普通图片是 wxgf(HEVC) 容器，
             # 老代码只看扩展名，于是把 wxgf 原样当 image/jpeg 发出去，
             # 视觉接口就回「图片输入格式/解析错误」——表现就是「有时能认、有时不能」。
             if raw[:4] == b"wxgf":
+                # wxgf 只有 VPS/SPS/PPS 头、没有 VCL 图像帧时，ffmpeg 可能返回空或旧输出。
+                # 这种数据不是可识别图片，不能把它当成纯白图继续喂给模型。
+                _nal_types = []
+                _scan = 0
+                while True:
+                    _pos = raw.find(b"\x00\x00\x00\x01", _scan)
+                    if _pos < 0 or _pos + 4 >= len(raw):
+                        break
+                    _nal_types.append((raw[_pos + 4] >> 1) & 0x3f)
+                    _scan = _pos + 4
+                _has_vcl = any(_t <= 31 for _t in _nal_types)
+                log("wxgf 帧检查：msg_id=%s nal=%s has_vcl=%s" % (_image_tag, _nal_types[:12], _has_vcl))
+                if not _has_vcl:
+                    log("图片跳过：msg_id=%s reason=wxgf_no_vcl_frame" % _image_tag)
+                    return [], "", _image_tag, False
                 try:
                     conv = _get_media()._wxgf_to_jpg(raw)
                 except Exception as _e:
@@ -2704,7 +2877,7 @@ def main():
                     log("wxgf 转码异常：", repr(_e))
                 if not conv:
                     log("这张图是 wxgf/HEVC，本机 ffmpeg 没能转出来，跳过（装 ffmpeg 到 C:\\ffmpeg 即可）")
-                    return ""
+                    return [], "", _image_tag, False
                 raw = conv
                 ext = ".jpg"
             elif raw[:8] == b"\x89PNG\r\n\x1a\n":
@@ -2717,7 +2890,7 @@ def main():
                 ext = os.path.splitext(path)[1].lower()
                 if ext not in (".jpg", ".jpeg", ".png", ".gif"):
                     log("图片格式不认识（%s），跳过" % raw[:4])
-                    return ""
+                    return [], "", _image_tag, False
             mime = "image/png" if ext == ".png" else ("image/gif" if ext == ".gif" else "image/jpeg")
             base = bot_url.rsplit("/webhook", 1)[0]
 
@@ -2729,6 +2902,10 @@ def main():
                 img = Image.open(_io.BytesIO(raw))
                 img.load()
                 w, h = img.size
+                _rgb = img.convert("RGB")
+                _extrema = _rgb.getextrema()
+                _has_visible_pixels = any((hi - lo) > 12 or lo < 235 for lo, hi in _extrema)
+                log("图片载荷：msg_id=%s bytes=%d mime=%s size=%dx%d visible=%s" % (_image_tag, len(raw), mime, w, h, _has_visible_pixels))
                 if w > 0 and h / float(w) > 2.2 and h > 1200:
                     n = 3 if h / float(w) > 4.0 else 2
                     overlap = int(h * 0.08)
@@ -2752,34 +2929,65 @@ def main():
                 log("图片预处理跳过（用原图）：", repr(_e))
                 parts = [raw]
 
+            return parts, mime, _image_tag, bool(_has_visible_pixels)
+        except Exception as e:
+            log_throttled("img-exc:" + type(e).__name__, "图片准备失败：", repr(e))
+            return [], "", _image_tag, False
+
+    def describe_image(msg, prepared=None):
+        """把图片转成文字描述：只在长截图、主模型不支持图片时兜底。"""
+        parts, mime, _image_tag, _has_visible_pixels = prepared or prepare_image_parts(msg)
+        if not parts:
+            return ""
+        try:
+            import base64
+            base = bot_url.rsplit("/webhook", 1)[0]
             texts = []
             for idx, part in enumerate(parts):
                 prompt = ""
                 if len(parts) > 1:
                     prompt = "这是一张长截图从上往下的第 %d/%d 段。逐条转写这一段里的文字（分清左边对方/右边本人），不要省略。" % (idx + 1, len(parts))
-                # 单段最多 25 秒；空返回重试一次就放弃，别让一张图拖死整条消息队列
+                # 后端 completeMessages 对网络/timeout/429/5xx 在单次 API 请求里做有限退避重试。
+                # 等待覆盖 4 次模型超时与 3/7/15 秒退避；外层只对 200 空内容/判白做语义纠偏，
+                # 不能因 HTTP 失败另开一份并行视觉请求。
                 piece = ""
                 for _attempt in (1, 2):
                     try:
                         _vision_headers = {"x-whale-bridge": "1"}
                         if token:
                             _vision_headers["x-bot-token"] = token
+                        if _attempt == 2 and _has_visible_pixels:
+                            prompt = "上一次把这张图误判成纯白。请重新检查像素和颜色：只要看到任何非白色区域、边框、文字、图标或界面，就必须描述实际颜色、位置和内容；不要再写纯白、空白或白纸。看不清的地方写模糊。"
+                        log("图片视觉请求：msg_id=%s part=%d/%d bytes=%d mime=%s prompt_chars=%d attempt=%d" % (_image_tag, idx + 1, len(parts), len(part), mime, len(prompt), _attempt))
                         r = LOCAL_HTTP.post(
                             base + "/api/vision",
                             json={"image": base64.b64encode(part).decode(), "mime": mime, "prompt": prompt},
                             headers=_vision_headers,
-                            timeout=25,
+                            timeout=220,
                         )
+                        if r.status_code != 200:
+                            try:
+                                _err_data = r.json()
+                                _err_text = str(_err_data.get("error") or "")[:160]
+                            except Exception:
+                                _err_text = ""
+                            log("图片视觉请求失败：msg_id=%s part=%d/%d http=%d error=%s；后端有限重试已结束，不重复启动请求" % (_image_tag, idx + 1, len(parts), r.status_code, _err_text))
+                            break
                         data = r.json()
+                        log("图片视觉响应：msg_id=%s part=%d/%d http=%d ok=%s text_chars=%d" % (_image_tag, idx + 1, len(parts), r.status_code, data.get("ok", True), len(str(data.get("text") or ""))))
                         piece = str(data.get("text") or "").strip()
+                        if not data.get("ok", True):
+                            log("图片视觉接口返回失败：msg_id=%s part=%d/%d error=%s；不从桥接层重复请求" % (_image_tag, idx + 1, len(parts), str(data.get("error") or "")[:160]))
+                            break
+                        if (piece and _attempt == 1 and _has_visible_pixels
+                                and re.search(r"纯白|空白|白纸|没有任何可见|没有内容", piece)):
+                            log("图片视觉疑似误判空白：msg_id=%s，准备纠偏重试" % _image_tag)
+                            continue
                         if piece:
                             break
-                        if not data.get("ok", True):
-                            log_throttled("img-fail:" + str(data.get("error"))[:40],
-                                          "第 %d 段识别失败：%s" % (idx + 1, data.get("error")))
                     except Exception as _e2:
-                        log_throttled("img-exc2:" + type(_e2).__name__,
-                                      "第 %d 段识别异常：%r" % (idx + 1, _e2))
+                        log("图片视觉传输异常：msg_id=%s part=%d/%d error=%s；不从桥接层重复请求" % (_image_tag, idx + 1, len(parts), repr(_e2)[:160]))
+                        break
                     if _attempt == 1:
                         time.sleep(1.0)
                 if piece:
@@ -2787,11 +2995,321 @@ def main():
             text = "\n".join(texts).strip()
             if len(text) > 1200:
                 text = text[:1200] + "…"
-            log("图片识别：", text[:80])
+            if (_has_visible_pixels
+                    and re.search(r"纯白|空白|白纸|没有任何可见|没有内容", text)):
+                log("图片视觉连续判空白但像素可见：msg_id=%s，按不可读图片处理" % _image_tag)
+                return ""
+            # 转写正文不再进日志（会刷屏几百字），只留长度便于排查。
+            log("图片识别完成：msg_id=%s chars=%d" % (_image_tag, len(text)))
             return text
         except Exception as e:
             log_throttled("img-exc:" + type(e).__name__, "图片识别失败：", repr(e))
             return ""
+
+    def direct_image_payload(msg, prepared=None):
+        """图片直传：把图片像素本身交给主模型，让人格模型自己看。
+
+        长截图会被 prepare_image_parts 切成多段，这里**每一段都单独直传**：
+        段宽仍是原图宽度，字不会被缩糊，模型看到的是像素而不是别人的转写。
+        返回 (images, tag)；拿不到像素时返回空列表，由调用方决定是否退回文字描述。
+        """
+        if not DIRECT_IMAGE_ENABLED:
+            log("图片直传关闭（chat.directImage=false），改走文字描述")
+            return [], ""
+        parts, _mime, _image_tag, _has_visible_pixels = prepared or prepare_image_parts(msg)
+        if not parts:
+            log("图片直传跳过：msg_id=%s reason=no_parts（没拿到像素）" % _image_tag)
+            return [], _image_tag
+        if not _has_visible_pixels:
+            log("图片直传跳过：msg_id=%s reason=no_visible_pixels" % _image_tag)
+            return [], _image_tag
+        images = []
+        shapes = []
+        try:
+            import base64
+            from PIL import Image
+            import io as _io
+            for idx, part in enumerate(parts[:DIRECT_IMAGE_MAX_PARTS]):
+                img = Image.open(_io.BytesIO(part)).convert("RGB")
+                w, h = img.size
+                if max(w, h) > DIRECT_IMAGE_MAX_SIDE:
+                    scale = DIRECT_IMAGE_MAX_SIDE / float(max(w, h))
+                    img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+                buf = _io.BytesIO()
+                img.save(buf, format="JPEG", quality=82)
+                payload_bytes = buf.getvalue()
+                b64 = base64.b64encode(payload_bytes).decode()
+                if len(b64) > 4 * 1024 * 1024:
+                    log("图片直传跳过：msg_id=%s part=%d/%d reason=too_large_b64=%d" % (
+                        _image_tag, idx + 1, len(parts), len(b64)))
+                    continue
+                images.append({"mime": "image/jpeg", "base64": b64})
+                shapes.append("%dx%d" % (img.size[0], img.size[1]))
+            if not images:
+                log("图片直传跳过：msg_id=%s reason=all_parts_rejected" % _image_tag)
+                return [], _image_tag
+            log("图片直传：msg_id=%s parts=%d/%d sizes=%s b64_total=%d" % (
+                _image_tag, len(images), len(parts), ",".join(shapes),
+                sum(len(x["base64"]) for x in images)))
+            return images, _image_tag
+        except Exception as _e:
+            log("图片直传失败，改走文字描述兜底：", repr(_e))
+            return [], _image_tag
+
+    def _video_cache_dir():
+        try:
+            return os.path.join(_get_media().db.account_dir, "msg", "video")
+        except Exception:
+            return ""
+
+    def _newest_cached_media(exts, max_age):
+        """在微信视频目录里找最近 max_age 秒内落盘的文件（按修改时间取最新）。"""
+        base = _video_cache_dir()
+        if not base or not os.path.isdir(base):
+            return None
+        now = time.time()
+        best = None
+        for root, _, files in os.walk(base):
+            for f in files:
+                if not f.lower().endswith(exts):
+                    continue
+                p = os.path.join(root, f)
+                try:
+                    age = now - os.path.getmtime(p)
+                except OSError:
+                    continue
+                if age <= max_age and (best is None or age < best[0]):
+                    best = (age, p)
+        return best
+
+    def _video_thumb_fallback(msg, tag):
+        """原视频没下载时用**这条视频自己的**封面兜底。
+
+        关键：msg/video 目录里既有视频封面（<32位id>_thumb.jpg），也会混进别的图片。
+        以前取「15 分钟内最新的 jpg」会拿到不相干的图，让模型对着别的图胡说。
+        现在只认 <32位id>_thumb.jpg，并按消息 create_time 取时间最接近的一张；
+        差超过 120 秒就宁可不给，也不猜。
+        """
+        ct = int(msg.get("create_time") or 0)
+        base = _video_cache_dir()
+        if not ct or not base or not os.path.isdir(base):
+            return []
+        best = None
+        for root, _, files in os.walk(base):
+            for f in files:
+                if not re.search(r"[0-9a-f]{32}_thumb\.jpe?g$", f, re.I):
+                    continue
+                p = os.path.join(root, f)
+                try:
+                    diff = abs(int(os.path.getmtime(p)) - ct)
+                except OSError:
+                    continue
+                if diff <= 120 and (best is None or diff < best[0]):
+                    best = (diff, p)
+        if not best:
+            log("视频封面兜底：msg_id=%s 没找到时间匹配的封面（ct=%d），不拿别的图凑" % (tag, ct))
+            return []
+        diff, path = best
+        try:
+            import base64
+            with open(path, "rb") as f:
+                b64 = base64.b64encode(f.read()).decode()
+            log("视频封面兜底：msg_id=%s diff=%ds bytes=%d file=%s" % (
+                tag, diff, os.path.getsize(path), os.path.basename(path)))
+            return [{"mime": "image/jpeg", "base64": b64}]
+        except Exception as _e:
+            log("视频封面读取失败：", repr(_e))
+            return []
+
+    def _mp4_snapshot():
+        """当前 msg/video 下所有 mp4 的路径集合，用来判断点击后新增了哪个。"""
+        base = _video_cache_dir()
+        out = set()
+        if base and os.path.isdir(base):
+            for root, _, files in os.walk(base):
+                for f in files:
+                    if f.lower().endswith(".mp4"):
+                        out.add(os.path.join(root, f))
+        return out
+
+    def _open_video_and_wait(msg, tag, timeout=20.0):
+        """让微信自己把原视频下载下来：打开会话 → 定位这条视频 → 单击播放 → 等新增 mp4。
+
+        只在拿不到 mp4 时调用；会临时切换微信会话（这是必要的副作用），
+        失败一律返回 None 由上层兜底，不猜内容。
+        关键：只认「点击之后新增的」mp4，否则会把别的视频当成这条。
+        """
+        if not AUTO_PLAY_VIDEO:
+            return None
+        before = _mp4_snapshot()
+        try:
+            name = display_name(msg.get("username") or "")
+            if not name:
+                return None
+            if not gui.open_chat(name):
+                log("视频自动播放：定位不到会话 %s" % name)
+                return None
+            time.sleep(0.9)
+            uia = gui._get_uia()
+            if uia is None:
+                log("视频自动播放：UIA 不可用，跳过（不盲点坐标）")
+                return None
+            # 只认短标签或纯时长。正文里出现「视频」两个字（例如「能看视频了吗」）
+            # 也会命中旧谓词，导致点到文字消息上——13:34 那次就是这么点错的。
+            def _is_video_ctrl(cn, nm):
+                s = (nm or "").strip()
+                if not s or len(s) > 12:
+                    return False
+                if s in ("视频", "[视频]", "视频消息"):
+                    return True
+                return bool(re.match(r"^\d{1,2}:\d{2}$", s))
+
+            hit = uia.find_in_message_list(_is_video_ctrl, match_last=True)
+            if not hit:
+                log("视频自动播放：消息列表里没找到视频控件，msg_id=%s" % tag)
+                return None
+            _cn, _nm, rect = hit
+            cx = (rect.left + rect.right) // 2
+            cy = (rect.top + rect.bottom) // 2
+            # 微信里单击视频消息就会打开播放器；双击会开一次关一次。
+            uia._click_at(cx, cy)
+            log("视频自动播放：单击 %s/%r (%d,%d) msg_id=%s，等微信下载原视频" % (
+                _cn, (_nm or "")[:16], cx, cy, tag))
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                time.sleep(0.8)
+                # 只认「点击之后新增的」mp4；别的视频哪怕刚缓存过也不算。
+                new_files = [p for p in _mp4_snapshot() if p not in before]
+                if new_files:
+                    try:
+                        gui._input.key(0x1B)  # Esc 关闭播放器
+                    except Exception:
+                        pass
+                    newest = max(new_files, key=lambda p: os.path.getmtime(p))
+                    log("视频自动播放成功：msg_id=%s new_files=%d path=%s" % (
+                        tag, len(new_files), os.path.basename(newest)))
+                    return newest
+            try:
+                gui._input.key(0x1B)
+            except Exception:
+                pass
+            log("视频自动播放超时：msg_id=%s（%.0fs 内没等到新增 mp4）" % (tag, timeout))
+            return None
+        except Exception as _e:
+            log("视频自动播放出错：", repr(_e))
+            return None
+
+    def prepare_video_payload(msg):
+        """视频 → 3 帧画面 + 声音转写，返回 (images, tag, duration, transcript, error)。
+
+        微信视频默认不一定落盘：download_video 只在 msg/video 下找 <id>.mp4，
+        找不到就如实告诉对方「先点开播放一下」，不猜内容。
+        """
+        import base64
+        import shutil
+        import tempfile
+        user = msg.get("username") or ""
+        lid = msg.get("local_id")
+        shard = msg.get("shard")
+        tag = "%s:%s:%s" % (user, shard or "-", lid if lid is not None else "-")
+        if not user or lid is None:
+            log("视频链路失败：msg_id=%s reason=missing_user_or_local_id" % tag)
+            return [], tag, 0.0, "", "missing"
+        path = None
+        for attempt, wait in enumerate((0.0, 0.8, 2.0), 1):
+            if wait:
+                time.sleep(wait)
+            try:
+                path = _get_media().download_video(user, int(lid), shard=shard)
+            except Exception as _e:
+                log("视频下载失败（attempt=%d）：%r" % (attempt, _e))
+            if path and os.path.isfile(path) and os.path.getsize(path) > 0:
+                break
+        if not path or not os.path.isfile(path):
+            log("视频未缓存：msg_id=%s（先尝试让微信自己下载原视频）" % tag)
+            path = _open_video_and_wait(msg, tag)
+        if not path or not os.path.isfile(path):
+            thumbs = _video_thumb_fallback(msg, tag)
+            if thumbs:
+                # 只有封面：让模型看封面，但明确告诉它这不是整段视频。
+                return thumbs, tag, 0.0, "", "thumb_only"
+            log("视频未缓存且没有封面：msg_id=%s，只能如实告知对方先点开播放" % tag)
+            return [], tag, 0.0, "", "not_cached"
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            cand = os.path.join(ROOT, "runtime", "ffmpeg", "bin", "ffmpeg.exe")
+            ffmpeg = cand if os.path.isfile(cand) else ""
+        if not ffmpeg:
+            log("视频链路失败：msg_id=%s reason=no_ffmpeg" % tag)
+            return [], tag, 0.0, "", "no_ffmpeg"
+        duration = 0.0
+        try:
+            probe = subprocess.run(
+                [ffmpeg, "-hide_banner", "-i", path],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", probe.stderr or "")
+            if m:
+                duration = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        except Exception as _e:
+            log("视频时长解析失败：", repr(_e))
+        images = []
+        tmp = tempfile.mkdtemp(prefix="whale-video-")
+        try:
+            # 成熟做法（AstrBot 视频插件 / PySceneDetect / ffmpeg scene）：
+            # 帧数按时长决定，场景切换帧 + 均匀抽帧兜底，最多 6 帧直接给主模型。
+            count = min(6, max(4, int(math.ceil(duration / 6.0)))) if duration else 4
+            uniform = [duration * (i + 0.5) / count for i in range(count)] if duration else [1.0 + i * 2.0 for i in range(count)]
+            scene_times = []
+            if duration and duration <= 120:
+                try:
+                    scan = subprocess.run(
+                        [ffmpeg, "-hide_banner", "-i", path, "-vf", "select='gt(scene,0.3)',showinfo", "-f", "null", "-"],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                    )
+                    scene_times = [float(x) for x in re.findall(r"pts_time:([0-9]+(?:\.[0-9]+)?)", scan.stderr or "")]
+                except Exception as _e:
+                    log("视频场景检测失败，改用均匀抽帧：", repr(_e))
+            picked = []
+            for ts in sorted(set(round(x, 2) for x in scene_times + uniform)):
+                if ts < 0 or (duration and ts > duration):
+                    continue
+                if all(abs(ts - old) >= 0.8 for old in picked):
+                    picked.append(ts)
+            if len(picked) > count:
+                # 场景太多时按时间均匀取，保留首尾覆盖
+                picked = [picked[round(i * (len(picked) - 1) / (count - 1))] for i in range(count)]
+            for idx, ts in enumerate(picked[:count]):
+                out = os.path.join(tmp, "f%d.jpg" % idx)
+                try:
+                    subprocess.run(
+                        [ffmpeg, "-y", "-ss", "%.2f" % max(0.1, ts), "-i", path,
+                         "-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-q:v", "5", out],
+                        capture_output=True, timeout=30,
+                    )
+                except Exception as _e:
+                    log("视频抽帧失败（%.1fs）：%r" % (ts, _e))
+                if os.path.isfile(out) and os.path.getsize(out) > 0:
+                    with open(out, "rb") as f:
+                        images.append({"mime": "image/jpeg", "base64": base64.b64encode(f.read()).decode()})
+            transcript = ""
+            if VOICE_ENABLED and VOICE_API_KEY:
+                wav = os.path.join(tmp, "a.wav")
+                try:
+                    subprocess.run(
+                        [ffmpeg, "-y", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-t", "120", wav],
+                        capture_output=True, timeout=60,
+                    )
+                    if os.path.isfile(wav) and os.path.getsize(wav) > 1000:
+                        with open(wav, "rb") as f:
+                            transcript = clean_transcript(asr_transcribe(
+                                f.read(), VOICE_API_KEY, VOICE_MODEL, VOICE_BASE_URL, VOICE_TIMEOUT))
+                except Exception as _e:
+                    log("视频声音识别失败：", repr(_e))
+            log("视频链路：msg_id=%s duration=%.1fs scene=%d frames=%d transcript=%d字" % (tag, duration, len(scene_times), len(images), len(transcript)))
+            return images, tag, duration, transcript, ""
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def transcribe_voice(msg):
         """语音消息 → 文字；失败返回空串。"""
@@ -2849,16 +3367,81 @@ def main():
                 return
             mtype = msg.get("type") or ""
             content = (msg.get("content") or "").strip()
+            # 直传图片只在图文一起发；长截图/模型不支持时保持空，走原有文字描述。
+            payload_images = []
             # 有的微信版本把表情包报成「图片」，正文里还是 <emoji md5=...>：
             # 一律按表情包装死，绝不能送进视觉模型当图片认。
             if "<emoji" in content:
                 log("收到表情包（被标成图片），装死（不识别不回）")
                 return
             if mtype == "图片":
-                desc = describe_image(msg)
-                if not desc:
-                    return
-                content = "（对方发了一张图片，图里是：%s）" % desc
+                _image_source = msg
+                # 引用图片事件常常只有 refermsg XML，没有 username/local_id；
+                # 先从同一会话回溯最近一条带本地 ID 的图片，避免把“元数据缺失”误判成“图片全白”。
+                if not msg.get("local_id") or not msg.get("username"):
+                    try:
+                        for _m2 in db.get_messages(username, limit=60):
+                            if ((_m2.get("type") or "") == "图片"
+                                    and _m2.get("local_id") is not None):
+                                _image_source = _m2
+                                log("引用图片回溯原图：当前事件无 local_id，使用 msg_id=%s:%s:%s" % (
+                                    username, _m2.get("shard") or "-", _m2.get("local_id")))
+                                break
+                    except Exception as _e_imgref:
+                        log("引用图片回溯失败：", repr(_e_imgref))
+                _prepared = prepare_image_parts(_image_source)
+                # 无条件打一行分流决策：以后排查「到底谁在看图」不用再猜。
+                log("图片分流：msg_id=%s parts=%d visible=%s direct_enabled=%s" % (
+                    _prepared[2], len(_prepared[0]) if _prepared[0] is not None else 0,
+                    _prepared[3], DIRECT_IMAGE_ENABLED))
+                _direct_images, _img_tag = direct_image_payload(_image_source, prepared=_prepared)
+                desc = ""
+                if not _direct_images:
+                    desc = describe_image(_image_source, prepared=_prepared)
+                # 图片刚落地/被杀软占用时第一次常常读不到：隔 1.5 秒再完整重试一遍，
+                # 而不是立刻回「图片没加载出来，请重发」。
+                if not _direct_images and not desc:
+                    log("图片首次未取到，1.5s 后完整重试一次：msg_id=%s" % _img_tag)
+                    time.sleep(1.5)
+                    _prepared = prepare_image_parts(_image_source)
+                    _direct_images, _img_tag = direct_image_payload(_image_source, prepared=_prepared)
+                    if not _direct_images:
+                        desc = describe_image(_image_source, prepared=_prepared)
+                if _direct_images:
+                    payload_images = _direct_images
+                    if len(_direct_images) > 1:
+                        # 长截图被切成多段：说清是同一张图的连续段落，别让模型当成好几张。
+                        content = "（发来了一张长截图，按从上到下切成 %d 段，按顺序一起给你看）" % len(_direct_images)
+                    else:
+                        content = "（发来了一张图片）"
+                    log("图片进入人格（直传）：msg_id=%s images=%d，由主模型自己看图" % (_img_tag, len(_direct_images)))
+                else:
+                    if not desc:
+                        log("图片未进入人格：发送不可见图片占位，等待对方重发或稍后重试")
+                        content = "（发来了一张图片，但图片没加载出来；回复时只说图片没加载、请重发，不要猜图，也不要说成看见了图片）"
+                    else:
+                        content = "（发来了一张图片，图里是：%s）" % desc
+            if mtype in ("视频", "短视频"):
+                _v_images, _v_tag, _v_dur, _v_text, _v_err = prepare_video_payload(msg)
+                _dur_txt = ("%d 秒" % int(round(_v_dur))) if _v_dur else "一段"
+                if _v_images and _v_err == "thumb_only":
+                    payload_images = _v_images
+                    content = "（对方发来一段视频，但原视频还没下载到本机，只有封面这一帧；只能描述你在这张封面上看到的，不要假装看过整段，可以顺口问一句视频里是什么）"
+                    log("视频进入人格（仅封面）：msg_id=%s" % _v_tag)
+                elif _v_images:
+                    payload_images = _v_images
+                    _voice_txt = ("；声音里说：%s" % _v_text[:400]) if _v_text else "；没有识别到说话声"
+                    content = "（对方发来%s视频，按时间顺序给你看了 %d 个画面%s）" % (_dur_txt, len(_v_images), _voice_txt)
+                    log("视频进入人格：msg_id=%s frames=%d" % (_v_tag, len(_v_images)))
+                elif _v_text:
+                    content = "（对方发来%s视频，画面没能截出来，但声音里说：%s）" % (_dur_txt, _v_text[:400])
+                    log("视频只有声音进入人格：msg_id=%s" % _v_tag)
+                elif _v_err == "not_cached":
+                    content = "（对方发来一段视频，但视频还没缓存到本机；请只告诉对方：视频还没下载下来，先点开播放一下再让我看；不要猜内容）"
+                    log("视频未进入人格（未缓存）：msg_id=%s" % _v_tag)
+                else:
+                    content = "（对方发来一段视频，但画面没能截出来；请只告诉对方：视频没解析出来，请重发或稍后再试；不要猜内容）"
+                    log("视频未进入人格：msg_id=%s error=%s" % (_v_tag, _v_err))
             if mtype == "语音":
                 said = transcribe_voice(msg)
                 if not said:
@@ -2870,7 +3453,7 @@ def main():
                 # 送视觉模型），认出来还硬回一句，容易接岔；现在明确要的是「发了就装死」。
                 log("收到表情包，装死（不识别不回）")
                 return
-            if mtype not in ("文本", "语音", "图片", "表情", "动画表情"):
+            if mtype not in ("文本", "语音", "图片", "视频", "短视频", "表情", "动画表情"):
                 if "移出群聊" in content or "移出" in content:
                     dead_chats.add(username)
                     log("被移出群聊，停掉这个会话：", display_name(username))
@@ -2892,15 +3475,52 @@ def main():
                     _rtyp = (_rt.group(1) if _rt else "")
                     _quoted = ""
                     if _rtyp == "3":
-                        # 被引用的是图片：用本会话最近一条图片消息去识别
+                        # 被引用的是图片：按 refermsg 的 createtime 定位到「那一张」，
+                        # 不能拿本会话最近一张顶替——用户引用旧图时会答非所问。
                         _quoted = "（一张图片）"
                         try:
-                            for _m2 in db.get_messages(username, limit=60):
+                            _ref_ct = _re.search(r"<createtime>(\d+)</createtime>", _ref)
+                            _quoted_ct = int(_ref_ct.group(1)) if _ref_ct else 0
+                            if _quoted_ct > 10 ** 12:
+                                _quoted_ct //= 1000
+                            _cands = []
+                            for _m2 in db.get_messages(username, limit=120):
                                 if (_m2.get("type") or "") == "图片":
-                                    _d2 = describe_image(_m2)
-                                    if _d2:
-                                        _quoted = "（一张图片，图里是：%s）" % _d2
-                                    break
+                                    _cands.append((_m2, int(_m2.get("create_time") or 0)))
+                            _picked = None
+                            if _cands:
+                                if _quoted_ct:
+                                    _picked = min(_cands, key=lambda x: abs(x[1] - _quoted_ct))
+                                    _diff = abs(_picked[1] - _quoted_ct)
+                                    log("引用图片定位：quoted_ct=%s picked_ct=%s diff=%ss" % (_quoted_ct, _picked[1], _diff))
+                                    if _diff > 5:
+                                        log("引用图片时间对不上，退回最近一张：diff=%ss" % _diff)
+                                        _picked = _cands[0]
+                                else:
+                                    log("引用图片没有 createtime，退回最近一张")
+                                    _picked = _cands[0]
+                            if _picked:
+                                _m2 = dict(_picked[0])
+                                _m2["username"] = _m2.get("username") or username
+                                _prepared2 = prepare_image_parts(_m2)
+                                _img2, _tag2 = direct_image_payload(_m2, prepared=_prepared2)
+                                _d2 = ""
+                                if not _img2:
+                                    _d2 = describe_image(_m2, prepared=_prepared2)
+                                if not _img2 and not _d2:
+                                    # 老图可能被系统清过缓存/正被占用：隔 1 秒再取一次。
+                                    log("引用图片首次未取到，1s 后重试：msg_id=%s" % _tag2)
+                                    time.sleep(1.0)
+                                    _prepared2 = prepare_image_parts(_m2)
+                                    _img2, _tag2 = direct_image_payload(_m2, prepared=_prepared2)
+                                    if not _img2:
+                                        _d2 = describe_image(_m2, prepared=_prepared2)
+                                if _img2:
+                                    payload_images = _img2
+                                    _quoted = ("（一张长截图，按从上到下切成 %d 段，按顺序一起给你看）" % len(_img2)) if len(_img2) > 1 else "（一张图片）"
+                                    log("引用图片直传：msg_id=%s images=%d，由主模型自己看图" % (_tag2, len(_img2)))
+                                elif _d2:
+                                    _quoted = "（一张图片，图里是：%s）" % _d2
                         except Exception as _e3:
                             log("引用图片识别失败：", repr(_e3))
                     elif _rc:
@@ -2911,11 +3531,18 @@ def main():
                         else:
                             _plain = _re.sub(r"<[^>]+>", "", _raw)
                             _quoted = _html.unescape(_plain).strip()[:150]
+                    # 有些链路会把空引用写成字符串 "null"/"None"，直接拼进提示词
+                    # 会变成「（回复 哇哦：null）」（2026-12-11 实际出现过），这里归一到空。
+                    if _quoted is not None:
+                        _qs = str(_quoted).strip()
+                        _quoted = "" if _qs.lower() in ("null", "none", "undefined") else _qs
                     if _quoted:
                         content = "（回复 %s：%s）%s" % (_who, _quoted, _title)
                     else:
                         content = "（回复 %s）%s" % (_who, _title)
-                    log("引用回复解析：%s" % content[:80])
+                    # 引用内容的正文不进日志（图片转写可能几百字），只留长度和来源。
+                    log("引用回复解析：%s from=%s chars=%d" % (
+                        "图片" if "图里是：" in content else "文字", _who, len(content)))
                 elif mu:
                     title = (mt.group(1).strip() if mt else "")[:60]
                     # 不把 URL 交给模型：模型看到 URL 会原样复述出来，而且和正文挤成一段。
@@ -2951,6 +3578,33 @@ def main():
                 log("跳过过期消息（%.0fs 前）：%s" % (time.time() - create_time, content[:20]))
                 return
 
+            # 一句话被拆成多个单字/短片段时，等一个很短的窗口再合并；不改变正常长消息延迟。
+            if mtype == "文本" and len(content) <= 2 and create_time and (time.time() - create_time) < 2.5:
+                try:
+                    time.sleep(1.1)
+                    _base_ct = create_time
+                    _pieces = [(float(_base_ct), content, None)]
+                    _now_ct = time.time()
+                    for _m in db.get_messages(username, limit=24):
+                        _sid = _m.get("sender_username") or ""
+                        _ct = float(_m.get("create_time") or 0)
+                        _txt = (_m.get("content") or "").strip()
+                        if (_sid != sender or _m.get("type") != "文本" or not _txt
+                                or _ct <= _base_ct or _ct > _base_ct + 3.5 or _ct > _now_ct + 0.2):
+                            continue
+                        if sum(len(x[1]) for x in _pieces) + len(_txt) > 80:
+                            break
+                        _key2 = "%s:%s:%s" % (username, _m.get("shard") or "", _m.get("local_id"))
+                        _pieces.append((_ct, _txt, _key2))
+                    if len(_pieces) > 1:
+                        _pieces.sort(key=lambda x: x[0])
+                        content = "".join(x[1] for x in _pieces)
+                        for _ct, _txt, _key2 in _pieces[1:]:
+                            if _key2:
+                                _aggregated_skip.add(_key2)
+                        log("短消息聚合：sender=%s pieces=%d text=%s" % (sender, len(_pieces), content[:40]))
+                except Exception as _agg_err:
+                    log("短消息聚合失败：", repr(_agg_err))
             is_group = username.endswith("@chatroom")
             nickname = ""
             try:
@@ -2966,8 +3620,12 @@ def main():
                     return
                 log("跳过系统通知：", nickname, "：", content[:24])
                 return
-            # 同一人短时间内重复同一句 → 不再回（防刷屏 / 防通知重投）
-            if duplicate_guard(username, sender, content):
+            # 同一人短时间内重复同一条消息 → 不再回（防刷屏 / 防通知重投）
+            # 带上分片+local_id：引用不同图片但文字相同的两条消息不能被误判成重复。
+            _msg_ident = ""
+            if msg.get("local_id") is not None:
+                _msg_ident = "%s:%s" % (msg.get("shard") or "-", msg.get("local_id"))
+            if duplicate_guard(username, sender, content, _msg_ident):
                 log("跳过重复消息：", nickname, "：", content[:20])
                 return
 
@@ -3036,21 +3694,31 @@ def main():
                 "mentioned_names": _mentioned_names,
                 "chat_title": display_name(username) if is_group else "",
             }
-
-
+            if payload_images:
+                payload["images"] = payload_images
+            if mtype == "图片":
+                log("图片进入服务端：msg_id=%s text_chars=%d images=%d has_description=%s" % (
+                    payload["msg_id"], len(content), len(payload_images), "图里是：" in content))
             try:
                 headers = {"x-whale-bridge": "1"}
                 if token:
                     headers["x-bot-token"] = token
+                # 150 秒：服务端总重试预算 115s（3 次 35s 尝试 + 退避），桥接必须留出余量，
+                # 否则后端还在重试、这边已经先超时，回复就丢了。
                 r = LOCAL_HTTP.post(
                     bot_url,
                     json=payload,
                     headers=headers,
-                    timeout=120,
+                    timeout=150,
                 )
                 data = r.json()
+                if mtype == "图片":
+                    log("图片服务端响应：msg_id=%s http=%d action=%s reply=%s" % (
+                        payload["msg_id"], r.status_code, data.get("action"), bool(data.get("reply"))))
             except Exception as e:
                 _msg = repr(e)
+                if mtype == "图片":
+                    log("图片服务端请求失败：msg_id=%s error=%s" % (payload.get("msg_id"), _msg[:180]))
                 if "10061" in _msg or "refused" in _msg.lower() or "积极拒绝" in _msg:
                     log_throttled(
                         "conn-refused",
@@ -3140,11 +3808,82 @@ def main():
     executor = ThreadPoolExecutor(max_workers=1)
     threading.Thread(target=sticker_test_loop, daemon=True).start()
 
+    def outbox_loop():
+        """补发队列：人工/服务端把待发消息写进 data/outbox.json，桥接用正常通道发出。
+
+        为什么走桥接自己发：另起进程抢 UIA 会打断正在监听的那个实例。
+        格式：[{"chat_id": "...@chatroom", "chat_title": "宝贝群", "text": "..."}]
+        发送成功才移除；失败保留重试，重试 3 次仍失败才丢弃并记日志。
+        """
+        path = os.path.join(ROOT, "data", "outbox.json")
+        while True:
+            try:
+                if os.path.isfile(path):
+                    # 记下读之前的指纹：处理完只有文件没被追加过，才允许删/覆盖。
+                    try:
+                        _st0 = os.stat(path)
+                    except OSError:
+                        _st0 = None
+                    with open(path, "r", encoding="utf-8") as f:
+                        items = json.load(f)
+                    if not isinstance(items, list):
+                        items = []
+                    remaining = []
+                    for raw in items:
+                        it = raw if isinstance(raw, dict) else {}
+                        text = str(it.get("text") or "").strip()
+                        if not text:
+                            continue
+                        chat_id = str(it.get("chat_id") or "")
+                        title = str(it.get("chat_title") or "")
+                        tries = int(it.get("tries") or 0) + 1
+                        ok = False
+                        try:
+                            ok = bool(send_text(text, title, chat_id, force=True))
+                        except Exception as e:
+                            log("补发出错：", repr(e))
+                        log("补发消息：chat=%s try=%d ok=%s text=%s" % (
+                            title or chat_id, tries, ok, text[:40]))
+                        if not ok and tries < 3:
+                            it["tries"] = tries
+                            remaining.append(it)
+                        elif not ok:
+                            log("补发放弃（重试 3 次仍失败）：chat=%s text=%s" % (title or chat_id, text[:40]))
+                    if remaining:
+                        # 原子写：先落 .tmp 再 replace，避免服务端/手工写的时候读到半截 JSON 丢整队。
+                        _tmp = path + ".tmp"
+                        with open(_tmp, "w", encoding="utf-8") as f:
+                            json.dump(remaining, f, ensure_ascii=False)
+                        os.replace(_tmp, path)
+                    else:
+                        # 只有文件在处理期间没变过才删；否则可能把刚追加的新消息一起删掉。
+                        try:
+                            _st1 = os.stat(path)
+                            if _st0 and _st1.st_mtime == _st0.st_mtime and _st1.st_size == _st0.st_size:
+                                os.remove(path)
+                        except OSError:
+                            pass
+            except Exception as e:
+                log_throttled("outbox", "补发队列异常：", repr(e))
+            time.sleep(3)
+
+    threading.Thread(target=outbox_loop, daemon=True).start()
+
+
+    def _tracked_message(msg, listener):
+        key = (str(msg.get("msg_id") or "")[:32] or str(id(msg))) + "@" + str(time.time())
+        with task_lock:
+            TASK_STATE["running"][key] = (time.time(), str(msg.get("msg_id") or "")[:32])
+        try:
+            on_message_inner(msg, listener)
+        finally:
+            with task_lock:
+                TASK_STATE["running"].pop(key, None)
 
     def on_message(msg, listener):
         # 每条消息丢线程池：发送慢不再阻塞后面消息的接收
         try:
-            executor.submit(on_message_inner, msg, listener)
+            executor.submit(_tracked_message, msg, listener)
         except Exception as e:
             log("提交消息处理失败：", repr(e))
 
@@ -3474,9 +4213,21 @@ def main():
             log("发送通道预热失败：", repr(e))
 
     def send_watchdog():
-        """发送卡住超过 40 秒就重启桥接，避免整个队列卡死。"""
+        """发送卡住超过 40 秒、或单条消息处理超过 5 分钟，就重启桥接避免整机僵死。"""
         while True:
             time.sleep(5)
+            # 看图 / 切会话这些 UIA 前置步骤卡住时 SEND_STATE 是 false，必须单独看。
+            try:
+                with task_lock:
+                    items = list(TASK_STATE["running"].items())
+                if items:
+                    oldest_key, (started, tag) = min(items, key=lambda kv: kv[1][0])
+                    if (time.time() - started) > 300:
+                        log("消息处理卡住超过 5 分钟（msg=%s），强制重启桥接进程…" % (tag or oldest_key))
+                        time.sleep(0.3)
+                        os._exit(7)
+            except Exception:
+                pass
             if SEND_STATE["active"] and (time.time() - SEND_STATE["start"]) > 40:
                 log("发送卡住超过 40 秒，强制重启桥接进程…")
                 time.sleep(0.3)
@@ -3521,6 +4272,25 @@ def main():
     import uuid as _uuid
     bridge_instance_id = str(_uuid.uuid4())
 
+    class LockBusy(Exception):
+        pass
+
+    @contextlib.contextmanager
+    def _gui_lock_short(timeout=2.0):
+        """心跳不能无限等 gui_lock。
+
+        2026-12-11 01:08 实例：看图流程在 UIA 里卡住、一直占着 gui_lock，
+        老写法 `with gui_lock` 把心跳线程一起冻住 → 服务端判「桥接离线」、
+        消息也没人处理。这里最多等 2 秒，等不到就抛 LockBusy，让心跳先带着
+        「UIA 状态未知」继续跳，真实卡死交给任务看门狗重启。
+        """
+        if not gui_lock.acquire(timeout=timeout):
+            raise LockBusy()
+        try:
+            yield
+        finally:
+            gui_lock.release()
+
     def bridge_heartbeat():
         """每 20 秒告诉服务端「桥接还活着、UIA/ffmpeg 状态如何」。
 
@@ -3533,6 +4303,7 @@ def main():
         base = bot_url.rsplit("/webhook", 1)[0]
         heartbeat_sequence = 0
         misses = 0
+        busy_rounds = 0
         gate_logged = False
         while True:
             try:
@@ -3542,7 +4313,7 @@ def main():
                 try:
                     if not wechat_window_alive():
                         # Never touch a cached UIA engine after its HWND dies.
-                        with gui_lock:
+                        with _gui_lock_short():
                             gui = None
                             UIA_CACHE["u"] = None
                         misses = 0
@@ -3551,14 +4322,14 @@ def main():
                             log("[!] 微信主窗当前不存在（可能缩进托盘/被回收/自更新），已收起 UIA 引擎，等窗口回来再预热")
                             gate_logged = True
                     else:
-                        with gui_lock:
+                        with _gui_lock_short():
                             _u = gui._get_uia() if gui is not None else None
                         if _u is None:
                             # Rebuild after repeated failures (e.g. startup in tray).
                             misses += 1
                             if misses >= 3:
                                 log("[!] UIA 连续 %d 次拿不到，重建窗口驱动再试…" % misses)
-                                with gui_lock:
+                                with _gui_lock_short():
                                     gui = WeChatGUI()
                                     _u = gui._get_uia()
                                 if _u is not None:
@@ -3568,8 +4339,18 @@ def main():
                             gate_logged = False
                         UIA_CACHE["u"] = _u
                         uia_now = _u is not None
+                except LockBusy:
+                    # 锁被别的 UIA 操作（看图/切会话）占着：先用上次的结果顶上，
+                    # 心跳照发，不然网页会误判「桥接离线」。
+                    uia_now = UIA_CACHE.get("u") is not None
+                    busy_rounds += 1
+                    if busy_rounds == 1 or busy_rounds % 15 == 0:
+                        log("[!] UIA 锁被占着，已连续 %d 轮（约 %d 秒）没拿到；心跳继续，消息可能延迟"
+                            % (busy_rounds, busy_rounds * 20))
                 except Exception:
                     uia_now = UIA_CACHE.get("u") is not None
+                else:
+                    busy_rounds = 0
                 heartbeat_sequence += 1
                 payload = {
                     "platform": "wechat",

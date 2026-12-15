@@ -31,6 +31,37 @@ const personaStore = require('./personaStore');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/* ── 失败兜底别刷屏 ─────────────────────────────────────────────────────
+ * 线路烂的时候每个入站消息都会走完 6 次重试再吐一句兜底；群里连着来几条，
+ * 就变成同一句「没听清 再说一遍」刷屏，看着像复读机还怪对方没说清。
+ * 规则：同一会话 3 分钟内只允许发一条兜底，后续静默；文案在同类里轮换，
+ * 绝不连续两次用同一句。成功回复后清掉冷却，下次再坏还能正常说话。
+ */
+const FAILED_REPLY_COOLDOWN_MS = 180000;
+const lastFailedReplyAt = new Map();
+const lastFallbackText = new Map();
+const FALLBACK_VARIANTS = {
+  empty: ['我这边卡住了 稍等', '我这儿卡了一下 马上', '刚断了一下 等我'],
+  timeout: ['卡了一下 等我会儿', '我这边慢了 稍等'],
+  network: ['网抖了一下 等我', '我掉线了一下 马上'],
+  degenerate: ['我刚才说岔了 重来', '等一下 我重说'],
+  default: ['卡了一下 等会儿'],
+};
+
+// 这些唤醒原因是「她自己想插一句」，不是有人叫她。生成失败时就当没说过，
+// 别往群里丢一句没人问的兜底 —— 11-14 17:44 群友就是被这类刷屏惹毛的。
+const VOLUNTARY_WAKE = new Set(['free_chat', 'require_at_off']);
+
+/** 图片直传：最近一张图在会话里留 3 分钟，够她接住「刚发的那张」这类追问。 */
+const IMAGE_CONTEXT_TTL_MS = 180000;
+const IMAGE_CONTEXT_MAX_CHATS = 30;
+const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const IMAGE_SYSTEM_NOTE = '【图片】这条消息里带着真实的图片或视频画面，你确实看得到它们。用你自己的眼睛和判断回应：说你在画面里真正注意到的东西、你的感觉和态度，像平时一样自然；不要逐帧复述“图里有什么”，不要说“我看看/我看不到/根据描述”。';
+// 追问里出现这些词，就认为还在聊这张图——「这里面的角色」这种很常见，不能漏。
+const IMAGE_FOLLOW_UP_RE = /(这张|那张|这图|那图|图里|图中|图片|照片|截图|看图|看一眼|好看|怎么样|咋样|什么鬼|这是啥|这是谁|拍的|画的|构图|色调|滤镜|界面|里面|这些|那些|他们|她们|角色|人物|主角|配角|谁|哪个|认识|认得|出处|作品|动漫|动画|漫画|cos)/i;
+// 她上一句自己还在聊这张图（提到画面/中间/左边…），追问就继续把图带上。
+const IMAGE_THREAD_RE = /(图|照片|截图|画面|镜头|这位|那位|中间|左边|右边|背景|色调|构图|角色)/;
+
 /** 清洗可能触发模型内容审核的词，避免整段请求被 400 拒掉 */
 const SENSITIVE_PATTERNS = [
   /操(你|他|她|你妈|你妈逼)?/g, /你妈/g, /妈的/g, /他妈/g, /傻逼/gi, /傻B/gi, /煞笔/g,
@@ -40,6 +71,25 @@ function sanitizeForModel(text) {
   let s = String(text == null ? '' : text);
   for (const re of SENSITIVE_PATTERNS) s = s.replace(re, '***');
   return s;
+}
+
+// 「不回复」这类旁白：整条就是这个意思时，按沉默处理，不发送。
+const META_DECLINE_RE = /^(?:[（(【\[])?(?:不回复|不回|不回了|不说话了|不说话|不想说话|不吭声|沉默|已读不回|潜水)(?:[）)】\]])?$/;
+
+function cleanModelReply(text, context = '') {
+  let s = String(text == null ? '' : text).trim();
+  // 兼容模型偶尔输出的显式思考标签；正文只保留标签外的内容。
+  s = s.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<analysis>[\s\S]*?<\/analysis>/gi, '').trim();
+  // 这类整段括号句是决策草稿，不是给用户看的回答。只拦截带明显元话语的整段，保留正常颜文字/引用括号。
+  const draft = /^\s*[（(【\[][^\n]{0,600}(?:这是在演我|这人在逗我|对方在逗|用户在逗|就顺着|别整多|别多说|先判断|回复策略|内部分析|思考过程|决策草稿|不要把这段|应该顺着)[^\n]*[）)】\]]\s*$/;
+  if (draft.test(s)) {
+    return { text: '我刚才回偏了，你再说一遍', blocked: true };
+  }
+  // 模型有时把「不回复」这种旁白当成正文发出来（11-15 17:49 群里就出现过一条）。
+  // 那不是对群友说的话，按沉默处理：什么都不发。
+  const bare = s.replace(/[。！？!?.~～\s]/g, '');
+  if (META_DECLINE_RE.test(bare)) return { text: '', blocked: true, silent: true };
+  return { text: s, blocked: false };
 }
 
 /** 群名匹配：忽略大小写/空格，允许「鼠标」匹配「鼠标那个群」这种写法 */
@@ -244,6 +294,8 @@ class Bot {
     this.mockChunkDelayMs = mockChunkDelayMs;
     this.linkReader = linkReader || ((url) => links.describeLink(url, { timeoutMs: (config.links && config.links.timeoutMs) || 6000 }));
     this.startedAt = Date.now();
+    // 每个会话最近收到的一张图。图片只在内存里留几分钟，不写进 store.json。
+    this.pendingImages = new Map();
   }
 
   sessionKey(msg) {
@@ -301,10 +353,105 @@ class Bot {
       replyToUserId: String(msg.replyToUserId || msg.reply_to_user_id || '').slice(0, 100),
       mentionedNames: (Array.isArray(msg.mentionedNames) ? msg.mentionedNames : Array.isArray(msg.mention_names) ? msg.mention_names : [])
         .map((x) => String(x && typeof x === 'object' ? (x.name || x.nickname || '') : x).trim()).filter(Boolean).slice(0, 4),
+      // 图片直传：只接受白名单格式，超量/非法项丢掉，别把脏数据带进模型上下文。
+      images: (Array.isArray(msg.images) ? msg.images : [])
+        .filter((img) => img && typeof img.base64 === 'string' && img.base64 && IMAGE_MIMES.has(String(img.mime || '').toLowerCase()))
+        .map((img) => ({ mime: String(img.mime).toLowerCase(), base64: img.base64 }))
+        .slice(0, 6),
     };
   }
 
+  /** 记下这条会话最近收到的图片，供紧随其后的追问复用。 */
+  rememberImages(key, images, at = Date.now()) {
+    if (!key || !Array.isArray(images) || !images.length) return;
+    this.pendingImages.set(key, { images: images.slice(0, 6), at });
+    // 先清过期的，再按会话数封顶：图片只在内存里活着，不能无限攒。
+    const cutoff = at - IMAGE_CONTEXT_TTL_MS;
+    for (const [chatKey, entry] of this.pendingImages) {
+      if (Number((entry && entry.at) || 0) < cutoff) this.pendingImages.delete(chatKey);
+    }
+    // Map 按插入顺序迭代，超量时丢最早的会话。
+    while (this.pendingImages.size > IMAGE_CONTEXT_MAX_CHATS) {
+      const oldest = this.pendingImages.keys().next().value;
+      this.pendingImages.delete(oldest);
+    }
+  }
+
+  /**
+   * 这条回复该带上哪张图。
+   * 消息自带图就用它；否则复用会话里最近那张（3 分钟内），让「刚发的那张好看吗」也能看到原图。
+   */
+  imagesFor(msg, history, nowMs) {
+    if (msg.images && msg.images.length) return msg.images;
+    const key = this.sessionKey(msg);
+    const pending = this.pendingImages.get(key);
+    if (!pending || !pending.images || !pending.images.length) return [];
+    if (nowMs - Number(pending.at || 0) > IMAGE_CONTEXT_TTL_MS) {
+      this.pendingImages.delete(key);
+      return [];
+    }
+    // 已经就这张图回过一次话、而这句话又不像在追问图片 → 不硬塞旧图。
+    const repliedSince = (history || []).some(
+      (m) => m && m.role === 'assistant' && Number(m.ts || 0) > Number(pending.at || 0)
+    );
+    // 但她上一句自己还在聊这张图，就说明话题没走，继续把图带上。
+    const lastAssistant = [...(history || [])].reverse().find((m) => m && m.role === 'assistant');
+    const threadAlive = Boolean(
+      lastAssistant
+      && Number(lastAssistant.ts || 0) > Number(pending.at || 0)
+      && IMAGE_THREAD_RE.test(String(lastAssistant.text || ''))
+    );
+    const text = String(msg.cleanText || msg.text || '');
+    if (repliedSince && !threadAlive && !IMAGE_FOLLOW_UP_RE.test(text)) return [];
+    return pending.images;
+  }
+
+  /** 把图片挂到最后一轮 user 消息上；历史保持纯文本，只有当前这一眼是真的。 */
+  attachImageParts(turns, images) {
+    if (!Array.isArray(images) || !images.length || !Array.isArray(turns) || !turns.length) return turns;
+    const last = turns[turns.length - 1];
+    if (!last || last.role !== 'user') return turns;
+    const text = typeof last.content === 'string' ? last.content : '';
+    last.content = [
+      { type: 'text', text: text || '（发来了一张图片）' },
+      ...images.slice(0, 6).map((img) => ({ type: 'image_url', image_url: { url: `data:${img.mime};base64,${img.base64}` } })),
+    ];
+    return turns;
+  }
+
+  /** 去掉轮次里的图片、只留文字：给不支持图片输入的模型降级用。 */
+  stripImageParts(turns, suffix = '') {
+    if (!Array.isArray(turns)) return turns;
+    return turns.map((t, i) => {
+      if (i !== turns.length - 1 || !t || !Array.isArray(t.content)) return t;
+      const text = t.content.filter((p) => p && p.type === 'text').map((p) => String(p.text || '')).join('\n');
+      return { role: t.role, content: suffix ? `${text}\n${suffix}` : text };
+    });
+  }
+
+  /** 模型不支持图片时，用短提示词换一句描述，再以纯文本重试。 */
+  async describeForFallback(images) {
+    const vision = require('./vision');
+    const img = images && images[0];
+    if (!img) return '';
+    try {
+      return await vision.describe(this.config, {
+        client: this.llm,
+        imageBase64: img.base64,
+        mime: img.mime,
+        prompt: vision.CHAT_FALLBACK_PROMPT,
+      });
+    } catch (err) {
+      this.logger && this.logger.warn('图片描述降级失败：' + (err && err.message));
+      return '';
+    }
+  }
+
   buildTurns(msg, history) {
+    return this.attachImageParts(this._buildTurns(msg, history), msg.visionImages);
+  }
+
+  _buildTurns(msg, history) {
     const turns = [];
     const isGroup = msg.chatType === 'group';
     // 主人本人说话时，把她以前否认主人的旧对话剔掉，否则她会顺着历史继续不认
@@ -314,7 +461,7 @@ class Bot {
       // 只发送不可反推的参与者标签，不把内部微信 ID 暴露给模型。
       const { createHash } = require('node:crypto');
       const speaker = (m) => {
-        if (m.role === 'assistant') return '大肥鱼（机器人）';
+        if (m.role === 'assistant') return '鲲鲲（机器人）';
         const uid = m.uid || m.senderId || m.name || m.senderName || '未知';
         const tag = createHash('sha256').update(`${msg.chatId}:${uid}`).digest('hex').slice(0, 8);
         return `${m.name || m.senderName || '群友'}（参与者${tag}）`;
@@ -390,7 +537,7 @@ class Bot {
       }
       previousTs = ts || previousTs;
       if (m.role === 'assistant') {
-        push('assistant', isGroup ? `${gap}[${formatChatTime(ts)}][大肥鱼] ${m.text}` : m.text, false);
+        push('assistant', isGroup ? `${gap}[${formatChatTime(ts)}][鲲鲲] ${m.text}` : m.text, false);
       } else {
         const label = isGroup ? `[${formatChatTime(ts)}][${m.name || '群友'}] ${m.text}` : m.text;
         push('user', sanitizeForModel(gap + label), false);
@@ -438,6 +585,7 @@ class Bot {
     const key = this.sessionKey(msg);
     const now = this.now();
     const nowMs = now.getTime();
+    this.rememberImages(key, msg.images, nowMs);
     // 群消息常带 "wxid_xxx:\n正文" 前缀，先去掉再识别 @/名字，否则别名不在行首会漏判
     const rawText = String(msg.text || '').replace(/^[A-Za-z0-9_\-]{4,}:\s*/, '');
     const clean = persona.cleanIncoming(rawText, this.config);
@@ -920,6 +1068,8 @@ class Bot {
     // 刚写入的当前消息是 history 的最后一条，先去掉，由 buildTurns 统一拼一次
     const histTurns = isGroup ? (this.config.chat.groupHistoryTurns || 6) : this.config.chat.historyTurns;
     const history = this.store.messages(key, histTurns);
+    // 最近一张图（可能来自上一轮被忽略的纯图片消息）挂到这次回复上，让她真的看到原图。
+    msg.visionImages = this.imagesFor(msg, history, nowMs);
     const groupParticipants = isGroup
       ? [...new Set(history.filter((m) => m.role === 'user' && m.name).map((m) => String(m.name)))].slice(-16)
       : [];
@@ -938,6 +1088,7 @@ class Bot {
       atMe,
       nameAddressed,
       replyToBot: Boolean(msg.replyToBot),
+       engaged: Boolean(isGroup && String(state.engagedBy || '') === String(msg.senderId || '') && Number(state.engagedUntil) > nowMs),
     }, nowMs) : null;
     // 群聊风格：从最近消息估计群友的句子长度和常用梗，让她跟着学
     let groupStyleText = '';
@@ -1005,13 +1156,17 @@ class Bot {
     msg.fightTarget = fightTarget;
     msg.fightOnMaster = fightOnMaster;
 
-    const system = persona.buildSystem({
+    let system = persona.buildSystem({
       config: this.config,
-      msg: { ...msg, senderName: displayName, chatTitle: msg.chatTitle || session.title, isMaster, atMe, addressedToBot: Boolean(atMe || msg.replyToBot), mentionedNames, groupParticipants, recentGroupContext, memeThread, linkText, discussion, model: this.llm.model, provider: this.llm.providerLabel, groupStyleText, webText, fight, fightDirty, fightOnMaster },
+      msg: { ...msg, senderName: displayName, chatTitle: msg.chatTitle || session.title, isMaster, atMe, addressedToBot: Boolean(atMe || msg.replyToBot), mentionedNames, groupParticipants, recentGroupContext, memeThread, linkText, discussion, model: this.llm.model, provider: this.llm.providerLabel, groupStyleText, webText, fight, fightDirty, fightOnMaster,         stickerContext: features.isOn(this.config, 'stickers') && this.stickerService
+          ? (() => { try { return this.stickerService.contextFor(key); } catch { return null; } })()
+          : null, },
       profile,
       notes,
       now,
     });
+    // 图片是这条消息的一部分：这句话必须和图片在同一次生成里，不能让她只看见一段转述。
+    if (msg.visionImages && msg.visionImages.length) system += '\n\n' + IMAGE_SYSTEM_NOTE;
     const turns = this.buildTurns(msg, hasText ? history.slice(0, -1) : history);
     if (this.config._settingsProbe === true) {
       return { action: 'reply', key, msg, atMe, system, turns, mock: false, reason: 'settings_probe' };
@@ -1074,11 +1229,21 @@ class Bot {
       return { wake: false, reason: 'silent' };
     }
     if (this.config._memoryReadOnly !== true && isMaster && this.config.group.masterAlwaysReply) return { wake: true, reason: 'master' };
+    // 「这条是不是在跟别人说话」的统一判据：@了别人、引用了别人、明确指向第三者，
+    // 或延续着别人刚才留的 @ 目标 —— 都不该被她当成本人对她说的。
+    const othersNow = Array.isArray(msg.mentionedNames) ? msg.mentionedNames.filter(Boolean) : [];
+    const speakingToOthers = Boolean(
+      othersNow.length
+      || msg.directedElsewhere
+      || (msg.replyToName && !msg.replyToBot)
+      || (Array.isArray(msg.inferredTargetNames) && msg.inferredTargetNames.length)
+    );
     if (this.config._memoryReadOnly !== true && Number(state.engagedUntil) > nowMs) {
       const txt = String(clean.text || '');
       const sameSender = String(msg.senderId || '') === String(state.engagedBy || '');
       const question = /[?？]|吗|呢|怎么|为什么|啥|多少|几点|谁|哪|是不是|能不能|要不要/.test(txt);
-      if (sameSender && (question || txt.length <= 30)) return { wake: true, reason: 'engaged' };
+      // 只认明确提问或点名她；不再「同一人 + 30 字以内」就接。
+      if (sameSender && (question || namedHerIn(txt)) && !speakingToOthers) return { wake: true, reason: 'engaged' };
       // 别人也在接这个话题：她刚说过话、对方又用「你」冲她说，就不算旁人闲聊
       const justSpoke = Number(state.lastReplyAt) && nowMs - Number(state.lastReplyAt) < 90 * 1000;
       const toHer = /你|你们|咱|鲲鲲|小鲸|肥鱼/.test(txt);
@@ -1096,7 +1261,8 @@ class Bot {
     // 她刚在群里说过话（3 分钟内），紧接着有人用「你」冲她说话 → 也算在跟她说
     const lastBotAt = Number(state.lastReplyAt) || 0;
     const txtNow = String(clean.text || '');
-    if (this.config._memoryReadOnly !== true && lastBotAt && nowMs - lastBotAt < 3 * 60000 && /你|你们|鲲鲲|小鲸|肥鱼/.test(txtNow) && txtNow.length <= 60) {
+    // 裸「你」不算：群里「你」大多是在说别人。
+    if (this.config._memoryReadOnly !== true && lastBotAt && nowMs - lastBotAt < 3 * 60000 && (namedHerIn(txtNow) || msg.replyToBot) && !speakingToOthers) {
       return { wake: true, reason: 'followup' };
     }
 
@@ -1128,7 +1294,7 @@ class Bot {
     if (g.requireAt === false && !tooSoon) {
       return { wake: true, reason: 'require_at_off' };
     }
-    if (g.freeChat && this.rng() < clampInt(g.freeChatChance * 1000, 0, 1000, 60) / 1000) {
+    if (g.freeChat && !speakingToOthers && this.rng() < clampInt(g.freeChatChance * 1000, 0, 1000, 60) / 1000) {
       if (!tooSoon) return { wake: true, reason: 'free_chat' };
     }
     return { wake: false, reason: clean.text ? 'not_addressed' : 'no_text' };
@@ -1527,6 +1693,14 @@ class Bot {
   }
 
   finalize(decision, text, { error = false } = {}) {
+    const rawReply = String(text == null ? '' : text);
+    const cleanedReply = cleanModelReply(text, (decision && decision.msg && (decision.msg.cleanText || decision.msg.text)) || '');
+    text = cleanedReply.text;
+    if (cleanedReply.silent) {
+      this.logger && this.logger.warn('模型回了旁白「' + rawReply.replace(/\s+/g, ' ').slice(0, 16) + '」，按沉默处理，不发送');
+      return [];
+    }
+    if (cleanedReply.blocked && this.logger) this.logger.warn('拦截模型内部分析草稿，改用安全回退回复');
     text = String(text == null ? '' : text).trim();
     // 认真攻略/分析按模型原文完整发送；不拆气泡、不截断、不跑客服腔/米饭等闲聊清洗。
     const longAnswer = !error && decision && decision.action !== 'command' && String((decision && decision.system) || '').includes('【回答长度按任务决定】');
@@ -1556,13 +1730,20 @@ class Bot {
       const kept = text.split(/[，,。；;\n]/).map((s) => s.trim()).filter((s) => s && !serviceTone.test(s)).join('，').trim();
       if (kept.length >= 2) text = kept;
     }
-    // 对方没聊吃的，就别把话题硬拐到米饭上；整条都在说饭就干脆不发
+    // 对方没聊吃的，就别把话题硬拐到米饭上；整条都在说饭就干脆不发。
+    // 例外：对方发的是图片（尤其食物图）时，模型是看图说的，不能当成跑题删掉。
     const riceRe = /(大白饭|白米饭|米饭)/;
     const foodTopic = /(吃|饭|饿|干饭|外卖|好吃|零食|宵夜|早餐|午餐|午饭|晚餐|晚饭|食堂|菜|煮|炒|泡面|下厨|厨)/;
+    const hasImages = Boolean(decision && decision.msg && Array.isArray(decision.msg.images) && decision.msg.images.length);
     const userText = String((decision && decision.msg && (decision.msg.cleanText || decision.msg.text)) || '');
-    if (riceRe.test(text) && !foodTopic.test(userText)) {
+    if (riceRe.test(text) && !foodTopic.test(userText) && !hasImages) {
       const kept = text.split(/[，,。；;\n]/).map((s) => s.trim()).filter((s) => s && !riceRe.test(s)).join('，').trim();
-      text = kept.length >= 2 ? kept : '';
+      if (kept.length >= 2) {
+        text = kept;
+      } else {
+        if (this.logger) this.logger.warn('回复提到米饭但对方没聊吃的，整条丢弃（不会发出）：' + text.slice(0, 60));
+        text = '';
+      }
     }
     // 对喷时不许认输：模型一旦说软话，换成库里的狠话
     if (fighting && persona.SOFT_FIGHT_RE.test(text)) {
@@ -1570,7 +1751,13 @@ class Bot {
       const line = persona.clapbackPick(dirty ? ['重', '爹味', '反问'] : ['轻', '典', '反问'], this.rng);
       if (line) text = line;
     }
-    if (!decision || !decision.key || !text) return [];
+    if (!decision || !decision.key || !text) {
+      // 静默丢弃时留一条线索：否则线上只看到“没回复”，排查要从头猜。
+      if (this.logger && !text) {
+        this.logger.warn('回复被清洗成空，已跳过不发送：' + rawReply.replace(/\s+/g, ' ').slice(0, 80));
+      }
+      return [];
+    }
     // handle() 要用最终文本当 reply，否则「软话被换掉」对外还是原文
     decision.finalText = text;
     // 最后的兜底：还在复读就整句重来，不能把别人的话或自己上一句原样发回去
@@ -1584,7 +1771,12 @@ class Bot {
       if (line) text = line;
       decision.finalText = text;
     }
-    const msg = decision.msg || {};
+    const msg = (decision && decision.msg) || {};
+    const replyPlan = persona.buildReplyPlan(msg, text);
+    // 代码层门控优先于随机装饰：严肃/求助/高风险场景保持干净。
+    if (!replyPlan.humorAllowed) {
+      text = text.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}\u{FE0F}]/gu, '').trim();
+    }
     // L3：开火了却说不清对方骂了啥（没引用原话片段）→ 大概率是自作多情，降级成一句「？」
     // 只对「没被叫到、只在群里听到脏话就开火」的情况做原话校验；
     // @她/点名的对喷不需要证明，别再把她嘴堵上。
@@ -1675,7 +1867,7 @@ class Bot {
     }
     // emoji / 颜文字单独一条发，不粘在句末（概率由「颜文字用量」档位决定）
     const chance = persona.emojiChanceFor(this.config);
-    if (!error && decision.action === 'reply' && chance > 0) {
+    if (!error && decision.action === 'reply' && chance > 0 && replyPlan.humorAllowed && replyPlan.jokeBudget > 0) {
       let extra = '';
       if (foundEmoji) extra = foundEmoji;
       else if (this.rng() <= chance) {
@@ -1767,13 +1959,34 @@ class Bot {
       const blocked = /敏感|不安全|安全|内容/.test(rawMsg) && /400/.test(rawMsg);
       this.logger && this.logger.error('生成回复失败：' + (err && err.message));
       let retried = null;
+      // 主模型不支持图片输入（400/422）→ 用短描述换成纯文本再试一次，
+      // 别把「看不了图」直接甩给用户；这条路径只在模型确实不收图时才会走到。
+      const rawDetail = String((err && err.detail) || '');
+      const errorText = rawMsg + ' ' + rawDetail;
+      const imageUnsupported = Boolean(decision.msg && decision.msg.visionImages && decision.msg.visionImages.length)
+        && /\b(400|422)\b/.test(errorText)
+        && /image|vision|multimodal|image_url|图片|content.*(array|list|type)/i.test(errorText);
+      if (imageUnsupported) {
+        try {
+          const desc = await this.describeForFallback(decision.msg.visionImages);
+          const turns = this.stripImageParts(
+            decision.turns,
+            desc ? `（对方发了一张图片，图里是：${desc}）` : '（对方发了一张图片）'
+          );
+          const fallbackSystem = String(decision.system || '').replace(IMAGE_SYSTEM_NOTE, '').trim();
+          retried = await this.llm.complete({ system: fallbackSystem, turns });
+          this.logger && this.logger.warn('当前模型不支持图片输入，已改用文字描述降级重试');
+        } catch (err2) {
+          this.logger && this.logger.error('图片降级重试失败：' + (err2 && err2.message));
+        }
+      }
       // 钥匙失效 / 额度用完（429）/ 模型名不可用（404）→ 切到存过 Key 的备用服务商再试一次。
       // 千问的 qwen-turbo 免费额度经常先耗尽，用户会以为「Key 不能用」，这里直接兜住。
       const canFallback =
         /401|invalid|api key|Unauthorized|密钥|令牌/i.test(rawMsg) ||
         /\b429\b|rate.?limit|exceeded your current request limit/i.test(rawMsg) ||
         (/\b404\b/.test(rawMsg) && /model/i.test(rawMsg));
-      if (canFallback && typeof this.llm.switchFallback === 'function') {
+      if (!retried && canFallback && typeof this.llm.switchFallback === 'function') {
         const switched = this.llm.switchFallback();
         if (switched) {
           try {
@@ -1797,16 +2010,49 @@ class Bot {
       if (retried) {
         text = retried;
       } else {
-        const friendly = blocked
+        const rawFriendly = blocked
           ? '这话我不敢接，换个说法'
           : (err instanceof LlmError ? err.userMessage : '呜…深海线路打结了，等会儿再来找人家嘛');
+        // 没人叫她、是她自己想插一句 → 失败就沉默，不发言。
+        // 群里更严：只有真被 @ / 叫名字时才允许发兜底，否则等于向全群播报系统状态。
+        const groupUnaddressed = Boolean(
+          decision.msg && decision.msg.chatType === 'group'
+          && !decision.msg.atMe && !decision.msg.addressedToBot && !decision.msg.nameAddressed
+        );
+        if (!blocked && (VOLUNTARY_WAKE.has(String(decision.reason || '')) || groupUnaddressed)) {
+          this.logger && this.logger.warn('自由搭话生成失败，按沉默处理（reason=' + decision.reason + '）');
+          return { action: 'ignore', reason: 'llm_error_silent', error: true };
+        }
+        // 同一会话刚刚已经发过兜底 → 静默，别把「没听清」刷成复读机。
+        const fbKey = this.sessionKey(decision.msg);
+        const nowAt = Date.now();
+        if (!blocked && nowAt - (lastFailedReplyAt.get(fbKey) || 0) < FAILED_REPLY_COOLDOWN_MS) {
+          this.logger && this.logger.warn('同一会话 3 分钟内再次失败，静默不刷兜底：' + rawFriendly);
+          return { action: 'ignore', reason: 'llm_error_silent', error: true };
+        }
+        // 文案轮换：同类别里换一句，避免连着两条一模一样。
+        const code = (err && err.code) || '';
+        const pool = FALLBACK_VARIANTS[code] || FALLBACK_VARIANTS.default;
+        const prevText = lastFallbackText.get(fbKey);
+        let friendly = pool[0];
+        if (pool.length > 1) {
+          const idx = (pool.indexOf(prevText) + 1) % pool.length;
+          friendly = pool[idx];
+        }
+        if (!blocked) lastFailedReplyAt.set(fbKey, nowAt);
+        lastFallbackText.set(fbKey, friendly);
         this.finalize(decision, friendly, { error: true });
         return { action: 'reply', reply: friendly, bubbles: [friendly], reason: 'llm_error', error: true };
       }
     }
     text = String(text == null ? '' : text).trim();
+    // 成功回复一次就清掉失败冷却，线路再坏时兜底还能正常说话。
+    try { lastFailedReplyAt.delete(this.sessionKey(decision.msg)); } catch { /* ignore */ }
     const bubbles = this.finalize(decision, text);
-    if (!bubbles.length) return { action: 'ignore', reason: 'empty_reply' };
+    if (!bubbles.length) {
+      if (this.logger) this.logger.warn('finalize 没有产出气泡，按空回复处理：' + String(text).replace(/\s+/g, ' ').slice(0, 80));
+      return { action: 'ignore', reason: 'empty_reply' };
+    }
     // 群里骂人时要真 @ 到对方：优先用靶子，其次看正文开头有没有 @名字
     const finalText = decision.finalText || text;
     const atMatch = finalText.match(/^@\s*([^\s，,：:！!？?。]+)/);
@@ -1837,4 +2083,4 @@ class Bot {
   }
 }
 
-module.exports = { Bot, extractCommand, COMMAND_HELP };
+module.exports = { Bot, extractCommand, COMMAND_HELP, cleanModelReply };

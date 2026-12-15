@@ -58,6 +58,16 @@ const groupMsg = (text, extra = {}) => ({
   ...extra,
 });
 
+test('模型把内部决策草稿放进括号时，发送前改为安全回退', () => {
+  const { cleanModelReply } = require('../src/bot');
+  const leaked = cleanModelReply('（这人在逗我，从魔鬼辣到淋巴肉一路点菜点下来的。就顺着他损一句，别整多。）', '淋巴肉');
+  assert.equal(leaked.blocked, true);
+  assert.equal(leaked.text, '我刚才回偏了，你再说一遍');
+  const normal = cleanModelReply('（笑死）你这点菜顺序也太离谱了', '点菜');
+  assert.equal(normal.blocked, false);
+  assert.match(normal.text, /笑死/);
+});
+
 test('私聊一定会回复，并把回复写进记忆', async () => {
   const { bot, store, cleanup } = makeBot();
   const decision = await bot.decide(privateMsg('在吗'));
@@ -86,7 +96,7 @@ test('@ 或叫名字会触发回复，且回复里不该带 @ 前缀', async () 
   const a = await bot.decide(groupMsg('@鲸鲸 在吗', { atMe: true }));
   assert.equal(a.action, 'reply');
   assert.ok(!a.msg.cleanText.includes('@'));
-  const b = await bot.decide(groupMsg('鲸娘，你觉得呢'));
+  const b = await bot.decide(groupMsg('鲲鲲，你觉得呢'));
   assert.equal(b.action, 'reply');
   assert.equal(b.msg.cleanText, '你觉得呢');
   cleanup();
@@ -387,7 +397,7 @@ test('管理员可以随时调语态 / 长度 / 能力，并写进提示词', as
 
 test('主人的语态命令直接生效（不用先开魔咒）', async () => {
   const { bot, config, cleanup } = makeBot();
-  // 主人的话无条件执行：不需要魔咒
+  // 主人权限由不可伪造的 senderId 认证，不依赖提示词里的无条件服从规则
   const r = await bot.decide(privateMsg('语态 说脏话', { senderName: 'Master', senderId: 'wxid_test_master' }));
   assert.equal(r.action, 'command');
   assert.equal(config.persona.styleText, '说脏话');
@@ -507,4 +517,33 @@ test('同名群友单独 @ 时只恢复自己的上一条问题', async () => {
   const recovered = await bot.decide(groupMsg('@鲸鲸', { atMe: true, senderName: '同名', senderId: 'u-a' }));
   assert.equal(recovered.msg.cleanText, '甲的问题是什么');
   cleanup();
+});
+
+test('别人被 @ 的对话，她不会插话（freeChatChance=1 也不行）', async () => {
+  const config = makeConfig({ group: { freeChat: true, freeChatChance: 1, cooldownSec: 0, requireAt: true } });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-bot-'));
+  const store = new Store({ file: path.join(dir, 'store.json'), limits: config.memory });
+  const bot = new Bot({ config, store, llm: { isMock: true, model: 'mock' }, logger: null, rng: () => 0, mockChunkDelayMs: 0 });
+  const r = await bot.decide(groupMsg('@xuxu 这个给你', { mentionedNames: ['xuxu'] }));
+  assert.equal(r.action, 'ignore');
+  assert.notEqual(r.reason, 'free_chat');
+  store.close();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 60 });
+});
+
+test('群里别人说的「你」不再把她的 followup 叫醒', async () => {
+  const config = makeConfig({ group: { freeChat: false, cooldownSec: 0, requireAt: true } });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-bot-'));
+  const store = new Store({ file: path.join(dir, 'store.json'), limits: config.memory });
+  const bot = new Bot({ config, store, llm: { isMock: true, model: 'mock' }, logger: null, rng: () => 0.99, mockChunkDelayMs: 0 });
+  // 先被叫一次，建立 lastReplyAt
+  const hello = await bot.decide(groupMsg('@鲸鲸 在吗', { atMe: true }));
+  assert.equal(hello.action, 'reply');
+  bot.finalize(hello, hello.text);
+  // 别人对别人说「你试试能不能用」：不该唤醒
+  const r = await bot.decide(groupMsg('你试试能不能用', { senderId: 'u3', senderName: '哇哦' }));
+  assert.equal(r.action, 'ignore');
+  assert.notEqual(r.reason, 'followup');
+  store.close();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 60 });
 });

@@ -31,44 +31,31 @@
   .l-warn  { color:#ffd166; }
   .l-info  { color:#cfe9f7; }
   .l-dim   { color:#7fa8c0; }
+  /* 逐段高亮：时间 / 级别 / 标签 / 说话人 / 正文 / 回复 */
+  .l-time { color:#6f93a8; }
+  .l-level-info { color:#7ff0c0; font-weight:600; }
+  .l-level-warn { color:#ffd166; font-weight:600; }
+  .l-level-error { color:#ff8fa3; font-weight:700; }
+  .l-level-debug { color:#7fa8c0; }
+  .l-tag-wechat { color:#57d6ff; }
+  .l-tag-reply { color:#7ff0c0; font-weight:600; }
+  .l-tag-master { color:#e0a3ff; }
+  .l-tag-retry { color:#ffd166; }
+  .l-tag-bridge { color:#9bb8e0; }
+  .l-tag-web, .l-tag-config, .l-tag-vision { color:#8fc7ff; }
+  .l-head { color:#9fd8ef; }
+  .l-msg { color:#ffffff; }
+  .l-reply { color:#8ff0c6; }
+  .l-body { color:#cfe9f7; }
+  .l-user { color:#ffd9a0; font-weight:600; }
   .tag { display:inline-block; padding:1px 7px; border-radius:99px; font-size:11.5px; border:1px solid var(--line); }
   .tag.ok { color:var(--ok); border-color:rgba(127,240,192,.35); }
   .tag.bad { color:var(--bad); border-color:rgba(255,179,192,.35); }
 </style>
-<script>
-(function () {
-  var KEY = 'wgToken';
-  try { var mm = location.search.match(/[?&]token=([^&]+)/); if (mm) { localStorage.setItem(KEY, decodeURIComponent(mm[1])); } } catch (e) {}
-  fetch('/api/auth/token', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-    if (j && j.ok && j.token && !localStorage.getItem(KEY)) { localStorage.setItem(KEY, j.token); }
-  }).catch(function () {});
-  var origFetch = window.fetch;
-  window.fetch = function (url, opts) {
-    opts = opts || {};
-    var m = (opts.method || 'GET').toUpperCase();
-    if (m !== 'GET' && m !== 'HEAD') {
-      var t = localStorage.getItem(KEY) || '';
-      if (t) {
-        if (opts.headers instanceof Headers) { opts.headers.set('x-bot-token', t); }
-        else { opts.headers = opts.headers || {}; opts.headers['x-bot-token'] = t; }
-      }
-    }
-    return origFetch(url, opts);
-  };
-  document.addEventListener('DOMContentLoaded', function () {
-    var b = document.getElementById('tokBtn');
-    if (!b) return;
-    b.addEventListener('click', function (e) {
-      e.preventDefault();
-      var cur = localStorage.getItem(KEY) || '';
-      var v = prompt('访问令牌（本机页面会自动获取；远程访问请手动填写）', cur);
-      if (v !== null) { localStorage.setItem(KEY, v.trim()); alert(v.trim() ? '令牌已保存' : '令牌已清除'); }
-    });
-  });
-})();
-</script>
-<link rel="stylesheet" href="/assets/whale.css" />
-<script src="/assets/whale-nav.js"></script>
+
+<link rel="stylesheet" href="/assets/whale.css?v=20261114-0229" />
+<script src="/assets/whale-auth.js?v=20261114-0229"></script>
+<script src="/assets/whale-nav.js?v=20261114-0229"></script>
 </head>
 <body>
 <header>
@@ -137,9 +124,9 @@
 
   function loadFiles() {
     fetch('/api/logs/files', { cache: 'no-store' })
-      .then(function (r) { return r.json(); })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (d) {
-        if (!d.ok) return;
+        if (!d.ok) throw new Error(d.error || '读取日志文件列表失败');
         fileSel.innerHTML = '';
         d.files.forEach(function (f) {
           var o = document.createElement('option');
@@ -148,18 +135,49 @@
           if (f.missing) o.style.opacity = '.5';
           fileSel.appendChild(o);
         });
+        if (!fileSel.value && fileSel.options.length) fileSel.selectedIndex = 0;
+        loadLog();
       })
-      .catch(function () {});
+      .catch(function (e) { metaEl.textContent = '文件列表读取失败：' + e.message; });
   }
 
-  function classify(line) {
-    if (/\[(ERROR|FATAL)\]|\bERR\b|出错|异常|Traceback|失败/i.test(line)) return 'l-error';
-    if (/\[(WARN|WARNING)\]|警告/i.test(line)) return 'l-warn';
-    if (/\[INFO\]/i.test(line)) return 'l-info';
-    return 'l-dim';
+  function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function maskIds(s) {
+    return String(s)
+      .replace(/([：:]\s*)wxid_[A-Za-z0-9_-]+:\s*/gi, '$1')
+      .replace(/wxid_[A-Za-z0-9_-]+/gi, 'wxid_***');
+  }
+  var TAG_CLASS = { wechat:'l-tag-wechat', reply:'l-tag-reply', master:'l-tag-master', retry:'l-tag-retry', bridge:'l-tag-bridge', web:'l-tag-web', config:'l-tag-config', vision:'l-tag-vision' };
+  function colorBody(body) {
+    var m = /^(收到[^：]{0,80}：)([\s\S]*)$/.exec(body);
+    if (m) return '<span class="l-head">' + escHtml(m[1]) + '</span><span class="l-msg">' + escHtml(m[2]) + '</span>';
+    var r = /^(回复[^：]{0,80}：)([\s\S]*)$/.exec(body);
+    if (r) return '<span class="l-head">' + escHtml(r[1]) + '</span><span class="l-reply">' + escHtml(r[2]) + '</span>';
+    return '<span class="l-body">' + escHtml(body) + '</span>';
+  }
+  function highlight(line) {
+    line = maskIds(line);
+    var m = /^\[([^\]]+)\]\s*(INFO|WARN|ERROR|DEBUG|FATAL)\s*(?:\[([^\]]+)\])?\s*([\s\S]*)$/.exec(line);
+    if (m) {
+      var lv = m[2].toLowerCase() === 'fatal' ? 'error' : m[2].toLowerCase();
+      var tag = m[3] ? '<span class="' + (TAG_CLASS[m[3].toLowerCase()] || 'l-tag') + '">[' + escHtml(m[3]) + ']</span> ' : '';
+      return '<span class="l-time">[' + escHtml(m[1]) + ']</span> ' +
+        '<span class="l-level-' + lv + '">' + escHtml(m[2]) + '</span> ' + tag + colorBody(m[4]);
+    }
+    var b = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(line);
+    if (b) return '<span class="l-time">[' + escHtml(b[1]) + ']</span> ' + colorBody(b[2]);
+    return colorBody(line);
   }
 
+  var logInFlight = false;
   function loadLog() {
+    // 2 秒一次已经够密；上一次没回来就跳过，避免请求叠加把服务端拖住。
+    if (logInFlight) return;
+    logInFlight = true;
     var params = new URLSearchParams({
       file: fileSel.value,
       level: levelSel.value,
@@ -177,9 +195,10 @@
         var frag = document.createDocumentFragment();
         d.lines.forEach(function (line) {
           var sp = document.createElement('span');
-          sp.className = classify(line);
-          sp.textContent = line + '\n';
+          sp.className = 'l-line';
+          sp.innerHTML = highlight(line);
           frag.appendChild(sp);
+          frag.appendChild(document.createTextNode('\n'));
         });
         logBox.innerHTML = '';
         logBox.appendChild(frag);
@@ -195,7 +214,8 @@
       })
       .catch(function (e) {
         logBox.innerHTML = '<span class="l-error">请求失败：' + e.message + '</span>';
-      });
+      })
+      .finally(function () { logInFlight = false; });
   }
 
   logBox.addEventListener('scroll', function () {
@@ -209,7 +229,7 @@
       autoBtn.textContent = '⏸ 自动刷新：关';
       autoBtn.classList.remove('on');
     } else {
-      autoTimer = setInterval(loadLog, 2000);
+      autoTimer = setInterval(function () { if (!document.hidden) loadLog(); }, 2000);
       autoBtn.textContent = '▶ 自动刷新：开 (2s)';
       autoBtn.classList.add('on');
       loadLog();
@@ -228,7 +248,6 @@
   qInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') loadLog(); });
 
   loadFiles();
-  loadLog();
 })();
 </script>
 </body>

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 主人最高指令：主人的话无条件执行，别人冒充无效。
+ * 主人请求优先协助；命令权限由可信身份认证控制，并保留必要安全边界。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -77,12 +77,13 @@ test('冒充主人（改昵称）没有命令权', async () => {
   cleanup();
 });
 
-test('跟主人说话时，提示词里有最高指令', async () => {
+test('跟主人说话时，提示词表达优先协助且保留安全边界', async () => {
   const { bot, cleanup } = makeBot();
   const r = await bot.decide(master('在吗'));
-  assert.match(r.system, /主人的话无条件执行/);
-  assert.match(r.system, /直接执行/);
-  assert.match(r.system, /不讨价还价/);
+  assert.match(r.system, /主人请求：优先协助，保留必要边界/);
+  assert.match(r.system, /尽量直接帮忙/);
+  assert.match(r.system, /隐私泄露、真实伤害/);
+  assert.doesNotMatch(r.system, /主人的话无条件执行/);
   cleanup();
 });
 

@@ -178,6 +178,31 @@ test('45秒不允许同会话并排两张；过90秒旧任务失效不能再领�
   assert.throws(() => service.claim(old.id), { statusCode: 409 });
 });
 
+test('HTTP exposes legacy gallery read-only while keeping three sending emotions', async (t) => {
+  const { root, put } = fixture(t, false);
+  put('_genshin/special.gif', Buffer.from(GIF));
+  put('_green/other.gif', Buffer.from(GIF));
+  const config = JSON.stringify({ server: { port: 0, openBrowser: false }, watchConfig: false, features: { stickers: true }, sticker: {} });
+  fs.writeFileSync(path.join(root, 'config.json'), config);
+  fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'data/settings.json'), '{}');
+  const inst = await startServer({ root, env: { WHALE_LOG_FILE: '', WHALE_TEST_NO_SHELL: '1' }, port: 0, openBrowser: false });
+  t.after(() => inst.close());
+  const status = await (await fetch(inst.url + '/api/stickers/status')).json();
+  assert.deepEqual(status.emotions.map((item) => item.key), ['cute', 'angry', 'other']);
+  assert.ok(status.gallery.some((item) => item.key === '_genshin' && item.count === 1));
+  assert.ok(status.gallery.some((item) => item.key === '_green' && item.count === 1));
+  const galleryDir = path.join(root, 'data/stickers');
+  const galleryId = '_genshin/special.gif';
+  assert.ok(stickers.resolveGalleryImage(galleryDir, '_genshin', galleryId));
+  const response = await fetch(inst.url + '/api/stickers/image?galleryCategory=_genshin&file=' + encodeURIComponent('_genshin/special.gif'));
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), GIF);
+  assert.equal(stickers.normalizeEmotion('_genshin'), '');
+  assert.equal(stickers.resolveGalleryImage(root + '/data/stickers', '..', '_genshin/special.gif'), '');
+});
+
+
 test('HTTP三类旧图迁移、预览字节与删除对象一致；不改主人/设置', async (t) => {
   const { root, put } = fixture(t, false);
   put('开心/same.gif', Buffer.from(GIF)); put('其他/same.gif', Buffer.concat([GIF, Buffer.from('different')]));

@@ -52,7 +52,7 @@ test('状态接口：默认是演示模式，两个网关都在', async () => {
   const data = await res.json();
   assert.equal(data.ok, true);
   assert.equal(data.mock, true);
-  assert.equal(data.name, '鲸鲸');
+  assert.equal(data.name, '鲲鲲');
   assert.ok(Array.isArray(data.gateways) && data.gateways.length === 2);
   assert.ok(data.webhookPaths.includes('/webhook/wechat'));
   await app.close();
@@ -89,7 +89,7 @@ test('网页群聊：没被 @ 返回 ignore，被 @ 才回复', async () => {
   assert.equal(data.reason, 'not_addressed');
 
   const events = await collectSse(app.url + '/api/chat', {
-    text: '@鲸鲸 你说呢',
+    text: '@鲲鲲 你说呢',
     mode: 'group',
     sessionId: 'test2',
     senderName: '海胆酱',
@@ -137,7 +137,7 @@ test('微信网关：token 校验 + 收到消息 + 回复发回中转服务', as
     chat_type: 'group',
     user_id: 'wxid_abc',
     nickname: '阿螈',
-    text: '@鲸鲸 在吗',
+    text: '@鲲鲲 在吗',
     msg_id: 'm1',
   };
 
@@ -157,13 +157,15 @@ test('微信网关：token 校验 + 收到消息 + 回复发回中转服务', as
   assert.equal(data.ok, true);
   assert.equal(data.action, 'reply');
   assert.ok(data.reply.length > 0);
-  assert.equal(received.length, 1);
+  // 长回复会拆成多个气泡，逐条发出去；这里只要求至少发了一条且字段正确。
+  assert.ok(received.length >= 1, '至少要发一条出去');
   assert.equal(received[0].platform, 'wechat');
   assert.equal(received[0].chat_id, 'room_1');
   assert.equal(received[0].chat_type, 'group');
   assert.ok(received[0].text.length > 0);
 
   // 重复 msg_id 不应重复回复
+  const sentBefore = received.length;
   const again = await fetch(app.url + '/webhook/wechat', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-bot-token': 'secret-token' },
@@ -171,7 +173,7 @@ test('微信网关：token 校验 + 收到消息 + 回复发回中转服务', as
   });
   const againData = await again.json();
   assert.equal(againData.action, 'ignore');
-  assert.equal(received.length, 1);
+  assert.equal(received.length, sentBefore, '重复 msg_id 不应再多发');
 
   await app.close();
   try { sink.closeAllConnections(); } catch { /* ignore */ }
@@ -188,7 +190,7 @@ test('抖音网关：token 可以用 query 传，群消息按群聊规则处理'
   const res = await fetch(app.url + '/webhook/douyin?token=dy-token', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ room_id: 'live_1', chat_type: 'group', nickname: '小丑鱼', content: '鲸娘你在吗', msg_id: 'd1' }),
+    body: JSON.stringify({ room_id: 'live_1', chat_type: 'group', nickname: '小丑鱼', content: '鲲鲲你在吗', msg_id: 'd1' }),
   });
   const data = await res.json();
   assert.equal(data.ok, true);
@@ -342,7 +344,7 @@ test('调试台：状态接口能看到主人和模型信息', async () => {
   try {
   const s = await (await fetch(app.url + '/api/debug/state')).json();
   assert.equal(s.ok, true);
-  assert.equal(s.persona.name, '鲸鲸');
+  assert.equal(s.persona.name, '鲲鲲');
   assert.ok(s.persona.master.names.includes('Master'));
   assert.ok(s.persona.master.wxids.includes('wxid_test_master'));
   assert.equal(typeof s.llm.mock, 'boolean');
@@ -444,7 +446,7 @@ test('人设调教接口：读、改、恢复默认', async () => {
       mutedGroups: ['测试群'],
     })).json();
     assert.equal(r.ok, true);
-    assert.equal(r.persona.name, '鲲鲲', '产品名称固定为鲲鲲，旧名鲸鲸/临时名不能覆盖');
+    assert.equal(r.persona.name, '鲲鲲', '产品名称固定为鲲鲲，旧名鲲鲲/临时名不能覆盖');
     assert.equal(r.persona.job, '咖啡店店员');
     assert.equal(r.persona.historyTurns, 12);
     assert.equal(r.persona.emotions, false);

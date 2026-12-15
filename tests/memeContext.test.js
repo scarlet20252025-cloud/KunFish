@@ -42,6 +42,26 @@ test('明确接话短句沿用最近强锚，但超过窗口后会断开', () =>
   assert.equal(buildMemeThread(recent, current, t0 + 80_000).family, null);
 });
 
+
+test('同一发送者在 engaged 接话窗口内可以续梗，但窗口外不能续接', () => {
+  const t0 = 1_793_853_000_000;
+  const history = [{ role: 'user', name: '阿甲', uid: 'u1', text: '命运石之门那台电话微波炉', ts: t0 }];
+  const engaged = buildMemeThread(history, { role: 'user', name: '阿甲', senderId: 'u1', text: '香蕉会不会熟', cleanText: '香蕉会不会熟', engaged: true }, t0 + 20_000);
+  assert.equal(engaged.family, 'steins-gate-phonewave');
+  assert.equal(engaged.directContinuation, true);
+  const expired = buildMemeThread(history, { role: 'user', name: '阿甲', senderId: 'u1', text: '香蕉会不会熟', cleanText: '香蕉会不会熟', engaged: true }, t0 + 120_000);
+  assert.equal(expired.family, null);
+});
+
+test('同一发送者明确 @ 或引用机器人时可以续接话题', () => {
+  const t0 = 1_793_853_000_000;
+  const history = [{ role: 'user', name: '阿甲', uid: 'u1', text: '命运石之门和电话微波炉', ts: t0 }];
+  const at = buildMemeThread(history, { role: 'user', name: '阿甲', senderId: 'u1', text: '那苹果呢', cleanText: '那苹果呢', atMe: true }, t0 + 10_000);
+  assert.equal(at.family, 'steins-gate-phonewave');
+  const quote = buildMemeThread(history, { role: 'user', name: '阿甲', senderId: 'u1', text: '再转一次', cleanText: '再转一次', replyToBot: true }, t0 + 10_000);
+  assert.equal(quote.family, 'steins-gate-phonewave');
+});
+
 test('弱词不能建立话题；明确的千恋万花锚可承接0721', () => {
   const t0 = 1_793_853_000_000;
   const weak = buildMemeThread([{ role: 'user', name: '阿甲', text: '我家机器坏了', ts: t0 }], { text: '香蕉呢', atMe: true }, t0 + 2_000);

@@ -94,7 +94,9 @@ test('C3：全被判过期时退回原始结果，不能让她「搜不到」', 
 test('C1：桥接里识别失败日志走节流函数', () => {
   const src = fs.readFileSync(path.join(ROOT, 'examples', 'wechatauto_bridge.py'), 'utf8');
   assert.match(src, /def log_throttled/, '要有节流函数');
-  assert.match(src, /log_throttled\("img-fail:/, '看图失败要走节流');
+  // 2026-11-14 图片链路改成「每段一次视觉请求、桥接层不重复启动请求」后，
+  // 兜底失败路径由 img-exc 节流；旧的 img-fail 埋点随那次改造一起移除。
+  assert.match(src, /log_throttled\("img-exc:/, '看图异常要走节流');
   assert.match(src, /log_throttled\("voice-fail:/, '语音失败要走节流');
   assert.doesNotMatch(src, /\n\s+log\("第 %d 段识别失败/, '不能再无条件刷日志');
 });

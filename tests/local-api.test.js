@@ -255,7 +255,8 @@ test('云端 404 不换路径乱试（那是模型名不对）', () => {
 
 test('网页设置：本地地址要能自己判免 Key，并把演示模式关掉（静态断言）', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'web', 'assets', 'app.js'), 'utf8');
-  const page = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  // 设置面板 2026-11 迁到了 advanced/chat 页，index.html 不再有 mockHelp。
+  const page = fs.readFileSync(path.join(__dirname, '..', 'web', 'advanced.html'), 'utf8');
   assert.match(app, /function isLocalBaseUrl/, '要按地址判断是不是本机/内网，不能只看服务商预设');
   assert.match(app, /function applyKeyExpectation/, 'Key 提示和演示模式开关要跟着地址走');
   assert.match(app, /\$\('baseUrl'\)\.addEventListener\('input'/, '手改地址要即时重算');

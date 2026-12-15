@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>鲲鲲 · Agent 工作台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- 外部字体/图标非阻塞加载，避免同步 link 卡住首绘造成切页黑屏 -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="https://db.onlinewebfonts.com/c/8cb707a9b8a73f8a7403336b861c3074?family=BubbledotICG-FinePos" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" integrity="sha512-SnH5WK+bZxgPHs44uWIX+LLJAJ9/2PkPKZ5QiAj6Ta86w+fsb2TkcmfRyVX3pBnMFcV7oQPJkl9QevSCWr3W6A==" crossorigin="anonymous" referrerpolicy="no-referrer" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="/assets/whale.css?v=20261114-0229">
+  <link rel="stylesheet" href="/assets/agent.css">
+  <script src="/assets/whale-auth.js?v=20261114-0229"></script>
+  <script src="/assets/whale-nav.js?v=20261114-0229"></script>
+</head>
+<body>
+  <main class="agent-main">
+    <header class="agent-hero">
+      <div>
+        <p class="agent-kicker">CONTROLLED AGENT WORKSPACE</p>
+        <h1>让鲲鲲拥有工具，但每一步都看得见。</h1>
+        <p class="agent-lead">网页检索、文件处理、GitHub 与 B 站能力会从这里进入。任务、审批和结果分开记录，执行状态不明时不会假装成功。</p>
+      </div>
+      <div class="agent-availability" id="agentAvailability"><span class="agent-pulse"></span><strong>检查连接中…</strong><small>WorkBuddy Remote Control</small></div>
+    </header>
+
+    <section class="agent-grid" aria-label="Agent 状态">
+      <article class="agent-card agent-card-wide">
+        <div class="agent-card-head"><div><span class="agent-label">当前连接</span><h2 id="agentProvider">WorkBuddy</h2></div><div class="agent-actions"><span class="agent-badge" id="agentBadge">检测中</span><button class="agent-login" id="agentLogin" type="button">打开登录</button></div></div>
+        <div class="agent-facts"><div><small>状态</small><strong id="agentState">读取中</strong></div><div><small>能力入口</small><strong id="agentEndpoint">127.0.0.1:3287</strong></div><div><small>权限</small><strong id="agentPermission">未授权</strong></div><div><small>可执行</small><strong id="agentCanExecute">false</strong></div></div>
+        <p class="agent-note" id="agentReason">正在读取本机 Agent 连接状态。</p>
+      </article>
+      <article class="agent-card"><span class="agent-label">任务队列</span><strong class="agent-number" id="jobCount">0</strong><p>排队、执行、完成和失败任务</p></article>
+      <article class="agent-card"><span class="agent-label">待审批</span><strong class="agent-number" id="approvalCount">0</strong><p>需要你明确允许的动作</p></article>
+    </section>
+
+    <section class="agent-card agent-list-card">
+      <div class="agent-card-head"><div><span class="agent-label">最近任务</span><h2>任务与结果</h2></div><button class="agent-refresh" id="agentRefresh" type="button">刷新状态</button></div>
+      <div class="agent-empty" id="agentJobs"><div class="agent-empty-icon">◇</div><strong>还没有任务</strong><p>WorkBuddy 当前需要先在桌面端完成登录。登录后，这里会显示任务状态和可审计结果。</p></div>
+    </section>
+
+    <section class="agent-limits">
+      <span>第一阶段边界</span><span>工作目录白名单</span><span>人工审批</span><span>结果大小限制</span><span>confirmed 才算发送成功</span>
+    </section>
+  </main>
+  <script>
+    (function () {
+      var state = { jobs: [], approvals: [] };
+      function $(id) { return document.getElementById(id); }
+      function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]); }); }
+      function render(data) {
+        state = data || {};
+        var available = Boolean(state.available);
+        $('agentAvailability').innerHTML = '<span class="agent-pulse ' + (available ? 'live' : 'offline') + '"></span><strong>' + (available ? '已连接' : '未连接') + '</strong><small>WorkBuddy Remote Control</small>';
+        $('agentBadge').textContent = available ? '可用' : '需要登录';
+        $('agentBadge').className = 'agent-badge ' + (available ? 'ok' : 'warn');
+        $('agentState').textContent = available ? '可用' : '未认证';
+        $('agentPermission').textContent = available ? '受控模式' : '等待登录';
+        $('agentCanExecute').textContent = state.canExecute === true ? 'true' : 'false';
+        $('agentReason').textContent = state.reason || (available ? '已通过连接检查，任务仍需逐项审批。' : 'WorkBuddy CLI 可以启动，但当前账号尚未登录；不会创建任务。');
+        var jobs = Array.isArray(state.jobs) ? state.jobs : [];
+        var approvals = Array.isArray(state.approvals) ? state.approvals : [];
+        $('jobCount').textContent = jobs.length;
+        $('approvalCount').textContent = approvals.length;
+        $('agentJobs').innerHTML = jobs.length ? jobs.map(function (j) { return '<div class="agent-job"><strong>' + esc(j.title || j.id) + '</strong><span>' + esc(j.status || 'unknown') + '</span></div>'; }).join('') : '<div class="agent-empty-icon">◇</div><strong>还没有任务</strong><p>' + esc(available ? '先从受控任务入口创建一个需要审批的任务。' : 'WorkBuddy 当前需要先在桌面端完成登录。登录后，这里会显示任务状态和可审计结果。') + '</p>';
+      }
+      async function load() { try { var r = await fetch('/api/agent/status', { cache: 'no-store' }); var d = await r.json(); if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status)); render(d); } catch (e) { render({ available: false, reason: 'Agent 状态读取失败：' + (e.message || e), jobs: [], approvals: [] }); } }
+      async function login() { var btn = $('agentLogin'); btn.disabled = true; btn.textContent = '启动中…'; try { var r = await fetch('/api/agent/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); var d = await r.json(); if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status)); $('agentReason').textContent = d.message || '已打开 WorkBuddy 登录流程，请在弹出的终端完成登录。'; } catch (e) { $('agentReason').textContent = '登录入口启动失败：' + (e.message || e); } finally { btn.disabled = false; btn.textContent = '打开登录'; } }
+      $('agentLogin').addEventListener('click', login);
+      $('agentRefresh').addEventListener('click', load); load();
+    }());
+  </script>
+</body>
+</html>

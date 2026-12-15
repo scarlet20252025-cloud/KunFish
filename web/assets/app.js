@@ -96,7 +96,7 @@ function addMessage({ role, name, text, time, error, caret }) {
   avatar.className = 'mini-avatar';
   if (role === 'bot') {
     const img = document.createElement('img');
-    img.src = '/assets/avatar.jpg';
+    img.src = '/assets/kun-avatar.jpg';
     img.alt = '';
     img.style.cssText = 'width:100%;height:100%;border-radius:50%;display:block';
     avatar.appendChild(img);
@@ -139,6 +139,10 @@ function addMessage({ role, name, text, time, error, caret }) {
   row.appendChild(avatar);
   row.appendChild(body);
   chatEl.appendChild(row);
+  // 标签页可能一挂好几天：只保留最近 300 条，超出就从最老的开始摘，
+  // 否则 DOM 节点只增不减，滚动和内存都会慢慢变差。
+  const MAX_ROWS = 300;
+  while (chatEl.children.length > MAX_ROWS) chatEl.removeChild(chatEl.firstElementChild);
   scrollToBottom();
   return { row, bubble, textNode, caretEl };
 }
@@ -512,6 +516,30 @@ async function consumeStreamSimple(res) {
 }
 
 /* ---------------- 设置 ---------------- */
+function isLocalBaseUrl(value) {
+  try {
+    const u = new URL(String(value || '').trim());
+    const host = (u.hostname || '').toLowerCase();
+    if (host === 'localhost' || host === '::1' || host === '127.0.0.1') return true;
+    const parts = host.split('.').map((x) => Number(x));
+    if (parts.length !== 4 || parts.some((x) => !Number.isInteger(x) || x < 0 || x > 255)) return false;
+    return parts[0] === 10 || parts[0] === 127 || (parts[0] === 192 && parts[1] === 168)
+      || (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31);
+  } catch {
+    return false;
+  }
+}
+
+function applyKeyExpectation() {
+  const base = $('baseUrl');
+  const help = $('mockHelp');
+  if (!base || !help) return;
+  help.textContent = isLocalBaseUrl(base.value)
+    ? '本机/内网模型地址通常不需要 API Key，保存时可以留空。'
+    : '云端模型通常需要 API Key。';
+}
+
+if ($('baseUrl')) $('baseUrl').addEventListener('input', applyKeyExpectation);
 
 async function openSettings() {
   $('settingsModal').hidden = false;
@@ -755,6 +783,65 @@ function autoGrow() {
   inputEl.style.height = Math.min(128, inputEl.scrollHeight) + 'px';
 }
 
+async function openMemory() {
+  const modal = $('memoryModal');
+  const list = $('memoryList');
+  if (!modal || !list) return;
+  modal.hidden = false;
+  list.textContent = '正在翻小本本…';
+  try {
+    const params = new URLSearchParams({ sessionId: state.sessionId, mode: state.mode });
+    const res = await fetch('/api/memory?' + params.toString(), { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || '读取记忆失败');
+    list.replaceChildren();
+    const notes = Array.isArray(data.notes) ? data.notes : [];
+    if (!notes.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty';
+      empty.textContent = '这里还没有记下什么';
+      list.appendChild(empty);
+      return;
+    }
+    for (const note of notes) {
+      const item = document.createElement('div');
+      item.className = 'memory-item';
+      if (typeof note === 'string') {
+        item.textContent = note;
+      } else {
+        const name = note.name || note.uid || '未知对象';
+        const notes = Array.isArray(note.notes) ? note.notes : [note.text || note.note || note.content || ''];
+        item.textContent = name + '：' + notes.filter(Boolean).join('；');
+      }
+      list.appendChild(item);
+    }
+  } catch (err) {
+    list.textContent = '读取失败：' + (err && err.message ? err.message : err);
+  }
+}
+
+async function clearMemory() {
+  if (!confirm('确定清空当前聊天的记忆？这个操作不能撤销。')) return;
+  const btn = $('clearMemory');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: state.sessionId, mode: state.mode }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || '清空失败');
+    const list = $('memoryList');
+    if (list) list.textContent = '这里还没有记下什么';
+    toast('当前聊天的记忆已清空');
+  } catch (err) {
+    toast('清空失败：' + (err && err.message ? err.message : err));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function bindEvents() {
   sendBtn.addEventListener('click', () => sendMessage());
 
@@ -777,7 +864,8 @@ function bindEvents() {
   });
 
   $('btnSettings').addEventListener('click', openSettings);
-  $('btnMemory').addEventListener('click', openMemory);
+  const memoryBtn = $('btnMemory');
+  if (memoryBtn) memoryBtn.addEventListener('click', openMemory);
   $('saveSettings').addEventListener('click', saveSettings);
 const acctRefreshBtn = $('btnRefreshAccounts');
 if (acctRefreshBtn) acctRefreshBtn.addEventListener('click', () => loadWechatAccounts({ refresh: true }));
@@ -864,7 +952,14 @@ async function boot() {
     addMessage({ role: 'system', text: '（提示：被叫「鲲鲲」她就会理你；说「记住：…」她会记在小本本上）' });
   }
 
-  setInterval(() => refreshStatus().catch(() => {}), 30000);
+  // 后台标签页不用刷新状态；切回前台补一次。避免长时间挂着空跑请求。
+  setInterval(() => {
+    if (document.hidden) return;
+    refreshStatus().catch(() => {});
+  }, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshStatus().catch(() => {});
+  });
 }
 
 boot();

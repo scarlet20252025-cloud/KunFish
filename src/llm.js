@@ -11,7 +11,42 @@ const net = require('node:net');
 const tls = require('node:tls');
 const { execFileSync } = require('node:child_process');
 const { URL } = require('node:url');
+const fs = require('node:fs');
+const path = require('node:path');
 const { resolveRuntime, maskKey } = require('./config');
+
+/* ── 空回复取证 ─────────────────────────────────────────────────────────
+ * 上游 200 但 content 为空时，光看日志只知道「empty」，不知道是推理吃光预算、
+ * 内容审核、还是中转站抖动。这里把请求形状和原始响应落一行 JSON，便于事后定位。
+ * 只在空回复时写，正常路径零开销；写盘失败绝不影响主流程。
+ */
+const EMPTY_DEBUG_PATH = path.join(__dirname, '..', 'data', 'llm-empty-debug.jsonl');
+
+function dumpEmptyResponse(payload, raw, where) {
+  try {
+    const p = payload || {};
+    const msgs = Array.isArray(p.messages) ? p.messages : [];
+    let chars = 0;
+    let parts = 0;
+    for (const m of msgs) {
+      if (typeof m.content === 'string') chars += m.content.length;
+      else if (Array.isArray(m.content)) parts += m.content.length;
+    }
+    const rec = {
+      at: new Date().toISOString(),
+      where,
+      model: p.model,
+      stream: Boolean(p.stream),
+      max_tokens: p.max_tokens,
+      temperature: p.temperature,
+      msgCount: msgs.length,
+      promptChars: chars,
+      contentParts: parts,
+      rawHead: String(raw || '').slice(0, 2000),
+    };
+    fs.appendFileSync(EMPTY_DEBUG_PATH, JSON.stringify(rec) + '\n');
+  } catch { /* ignore */ }
+}
 
 /* ── 代理支持 ────────────────────────────────────────────────────────────
  * 这台机器的 DNS 走 mihomo 的 fake-ip（198.18.x.x），直连 TLS 会被中断：
@@ -133,11 +168,49 @@ const FRIENDLY = {
   403: '这边进不去 你等我一下',
   429: '被催太急了 等会儿再说',
   404: '这个我这边用不了',
-  network: '卡了一下 你刚说啥',
-  timeout: '刚走神了 再说一遍',
-  empty: '没听清 再说一遍',
+  // 兜底文案一律不怪对方：不说「没听清」「再说一遍」，
+  // 那等于把线路问题推给对方，连着刷几次很容易把人惹毛。
+  network: '网抖了一下 等我',
+  timeout: '卡了一下 等我会儿',
+  empty: '我这边卡住了 稍等',
   default: '卡了一下 等会儿',
 };
+
+/* ── 不稳定中转站的连接韧性 ────────────────────────────────────────────
+ * 第三方中转站（gpt / opencode 等）不稳时，最常见的故障不是 HTTP 5xx，而是：
+ * 连接被重置、请求超时、HTTP 200 但 content 为空、JSON 被截断、流提前 [DONE]。
+ * 旧实现只把 network/timeout/429/5xx 判成可重试，上面这些真实形态全部
+ * retryable=false，第一次失败就把「刚走神了 再说一遍」发给用户 —— 这就是
+ * 用户看到的「重试不到十秒就输出超时回复」。这里统一判成瞬时错误，交给
+ * 带总时间预算的退避循环，只有在预算/次数用尽后才允许输出兜底文案。
+ */
+const TRANSIENT_CODES = new Set([
+  'network', 'timeout', 'empty', 'bad_json', 'bad_response', 'degenerate',
+  'upstream_unavailable', 'stream_empty',
+]);
+/* 空回复（200 但 message 没正文）是「立刻就知道结果」的失败：
+ * 一次请求 3~6 秒，退避再等 16/30 秒纯属让人干等。
+ * 11-15 01:07 那次 95 秒里，有 64 秒花在退避上。这里给空回复单独用短阶梯，
+ * 总退避压到 ~7.5 秒，仍然把 6 次机会跑满（不破坏「别几秒就放弃」的契约）。
+ */
+const EMPTY_RETRY_DELAYS = [500, 800, 1200, 2000, 3000];
+const EMPTY_RETRY_BUDGET_MS = 30000;
+
+const TRANSIENT_DETAIL_RE = /ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|socket hang up|TLS|reset|premature close|network|timeout|timed out|upstream|Bad Gateway|Service Unavailable|service temporarily|invalid json/i;
+
+/** 判断这个错误值不值得再等一次；配置/密钥/模型名错误不重试，重试也没用。 */
+function isTransientError(err) {
+  if (!err) return false;
+  if (!(err instanceof LlmError)) return true; // 未分类的原生异常按网络抖动处理
+  if (['aborted', 'nokey', 'bad_url', 'bad_payload', 'too_large'].includes(err.code)) return false;
+  if (err.retryable) return true;
+  const status = Number(err.status || 0);
+  // 400/401/402/403/404/422 等是配置、密钥、额度或模型名问题，重试只会白等。
+  if (status >= 400 && status < 500 && status !== 408 && status !== 425 && status !== 429) return false;
+  if (status === 408 || status === 425 || status === 429 || status >= 500) return true;
+  if (TRANSIENT_CODES.has(err.code)) return true;
+  return TRANSIENT_DETAIL_RE.test(String(err.detail || err.message || ''));
+}
 
 class LlmError extends Error {
   constructor(userMessage, { code = 'unknown', status = 0, retryable = false, detail = '' } = {}) {
@@ -256,7 +329,68 @@ class DeepSeekClient {
     this.presencePenalty = Number(ds.presencePenalty) || 0;
     this.maxTokens = ds.maxTokens || 700;
     this.timeoutMs = ds.timeoutMs || 45000;
+    const configuredRetryDelays = Array.isArray(ds.retryDelaysMs) ? ds.retryDelaysMs : null;
+    // 不再 slice(0,3)：以前只留 3 段退避，第 4 次失败就直接放弃，总时长被悄悄砍短。
+    this.retryDelaysMs = configuredRetryDelays && configuredRetryDelays.length
+      ? configuredRetryDelays.map((n) => Math.max(0, Number(n) || 0))
+      : [2000, 4000, 8000, 16000, 30000];
+    // 微信桥接 /api/chat 的 HTTP timeout=120s：预算必须留出余量，否则后端还在退避，
+    // 桥接已经先超时并把超时文案发出去了。默认 90s / 最多 6 次尝试。
+    this.retryBudgetMs = Math.max(1000, Math.min(110000, Number(ds.retryBudgetMs) || 90000));
+    this.retryMaxAttempts = Math.max(1, Math.min(12, Math.floor(Number(ds.retryMaxAttempts) || 6)));
+    this.retryJitter = Math.max(0, Math.min(0.5, Number(ds.retryJitter ?? 0.2) || 0));
     return this;
+  }
+
+  /** 按「已耗时 + 剩余预算」算下一次退避；返回 0 表示预算已用尽，不再重试。 */
+  nextRetryDelay(attempt, startedAt) {
+    // 现场可能有实例没走 reload()（测试、探针、半初始化），这里统一兜底，
+    // 不能因为 retryDelaysMs 是 undefined 就抛 TypeError 把重试链炸掉。
+    const budget = Math.max(1000, Number(this.retryBudgetMs) || 90000);
+    const remaining = budget - (Date.now() - startedAt);
+    if (remaining <= 0) return 0;
+    const delays = (Array.isArray(this.retryDelaysMs) && this.retryDelaysMs.length)
+      ? this.retryDelaysMs
+      : [2000, 4000, 8000, 16000, 30000];
+    const base = delays[Math.min(attempt, delays.length - 1)] ?? 30000;
+    const jitterRatio = Number.isFinite(this.retryJitter) ? this.retryJitter : 0;
+    const jitter = Math.round(base * jitterRatio * (Math.random() * 2 - 1));
+    return Math.max(0, Math.min(base + jitter, remaining));
+  }
+
+  /**
+   * 统一的「再试一次」闸门：不可重试的错误立刻抛；预算或次数用尽才允许把
+   * 兜底文案交出去。signal 仍然贯穿退避等待，用户断开连接时立即停止。
+   */
+  async _retryOrThrow(llmErr, { attempt, startedAt, label, signal }) {
+    if (!isTransientError(llmErr)) throw llmErr;
+    const elapsed = Date.now() - startedAt;
+    const maxAttempts = Math.max(1, Math.floor(Number(this.retryMaxAttempts) || 6));
+    const baseBudget = Math.max(1000, Number(this.retryBudgetMs) || 90000);
+    if (attempt + 1 >= maxAttempts) {
+      this.logger && this.logger.warn(`[retry] ${label} 已尝试 ${attempt + 1}/${maxAttempts} 次（${elapsed}ms），停止重试：${llmErr.code}`);
+      throw llmErr;
+    }
+    const isEmpty = llmErr.code === 'empty';
+    const budgetMs = isEmpty ? Math.min(baseBudget, EMPTY_RETRY_BUDGET_MS) : baseBudget;
+    const delay = isEmpty
+      ? (elapsed >= budgetMs ? 0 : EMPTY_RETRY_DELAYS[Math.min(attempt, EMPTY_RETRY_DELAYS.length - 1)])
+      : this.nextRetryDelay(attempt, startedAt);
+    if (delay <= 0) {
+      // 把「已经试了几次」写清楚：只写「预算用尽」会让人以为一次都没重试。
+      const need = isEmpty ? 0 : Math.max(1000, Number(this.timeoutMs) || 35000);
+      const extra = (!isEmpty && need && Date.now() - startedAt + need > budgetMs)
+        ? `；剩余预算不够再等一次完整请求（约 ${need}ms）`
+        : '';
+      this.logger && this.logger.warn(
+        `[retry] ${label} 已尝试 ${attempt + 1}/${maxAttempts} 次，预算 ${budgetMs}ms 用尽（${elapsed}ms）${extra}，停止重试：${llmErr.code}`
+      );
+      throw llmErr;
+    }
+    this.logger && this.logger.warn(
+      `[retry] ${label} 第 ${attempt + 1} 次失败（${llmErr.code}），已用 ${elapsed}ms / 预算 ${budgetMs}ms，${delay}ms 后重试：${String(llmErr.detail || llmErr.message || '').slice(0, 160)}`
+    );
+    await sleep(delay, signal);
   }
 
   get isMock() {
@@ -354,7 +488,11 @@ class DeepSeekClient {
           return Math.min(Math.max(want, detailed ? 4096 : 0), ceiling);
         }
         // 跑飞重试也别把认真长答压回 2000 token。
-        return Math.min(Math.max(explicit || 0, detailed ? 4096 : 2000), detailed ? 6000 : 2000);
+        // 唯一例外是调用方明确要更大预算（推理模型把 token 全花在思考上、正文空着回来时，
+        // complete() 会把预算翻倍再试），那种请求照给。
+        const floor = detailed ? 4096 : 2000;
+        const cap = detailed ? 6000 : 8000;
+        return Math.min(Math.max(explicit || 0, floor), cap);
       })(),
     };
     // 惩罚项会逼模型避开常用词，是「乱说话」的元凶之一；跑飞重试时一律不带
@@ -408,7 +546,7 @@ class DeepSeekClient {
       if (tunnel) reqOpts.createConnection = () => tunnel;
       const req = mod.request(reqOpts, (res) => resolve({ req, res }));
       req.setTimeout(this.timeoutMs, () => {
-        req.destroy(new LlmError(FRIENDLY.timeout, { code: 'timeout', detail: 'request timeout' }));
+        req.destroy(new LlmError(FRIENDLY.timeout, { code: 'timeout', retryable: true, detail: 'request timeout' }));
       });
       req.on('error', (err) => {
         if (err instanceof LlmError) return reject(err);
@@ -525,16 +663,69 @@ class DeepSeekClient {
     });
   }
 
+  /** 非流式多模态请求：复用聊天客户端的同一配置、代理和连接处理。 */
+  async completeMessages(messages, { maxTokens = 1600, temperature = 0.1, signal } = {}) {
+    if (!Array.isArray(messages) || !messages.length) throw new LlmError('没有要发送的模型消息', { code: 'bad_payload' });
+    const payload = {
+      model: this.model,
+      messages,
+      stream: false,
+      temperature: Math.max(0, Math.min(2, Number(temperature) || 0.1)),
+      max_tokens: Math.max(1, Math.min(8192, Number(maxTokens) || 1600)),
+    };
+    let lastErr = null;
+    const startedAt = Date.now();
+    // 显式兜底：有些调用方（测试/探针）直接构造实例或绕过 reload()，
+    // 以前 this.retryMaxAttempts 是 undefined 时循环一次都不跑，直接抛 empty。
+    const maxAttempts = Math.max(1, Math.floor(Number(this.retryMaxAttempts) || 6));
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        if (signal && signal.aborted) throw new LlmError('aborted', { code: 'aborted' });
+        const { res } = await this._open(payload, { stream: false, signal });
+        if (res.statusCode !== 200) throw await this._errorFrom(res, { signal });
+        const raw = await this._readAll(res, { signal });
+        let data;
+        try { data = JSON.parse(raw); } catch { throw new LlmError(FRIENDLY.default, { code: 'bad_response', detail: 'invalid JSON response' }); }
+        const text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+        const result = String(text || '').trim();
+        // 中转站 200 空内容是典型抖动，交给 _retryOrThrow 判定，不再一次就放弃。
+        if (!result) {
+          dumpEmptyResponse(payload, raw, 'completeMessages');
+          throw new LlmError(FRIENDLY.empty, { code: 'empty', retryable: true });
+        }
+        return result;
+      } catch (err) {
+        if (signal && signal.aborted) throw new LlmError('aborted', { code: 'aborted' });
+        const llmErr = err instanceof LlmError
+          ? err
+          : new LlmError(FRIENDLY.network, { code: 'network', retryable: true, detail: String(err && err.message || err) });
+        lastErr = llmErr;
+        await this._retryOrThrow(llmErr, { attempt, startedAt, label: '多模态请求', signal });
+      }
+    }
+    throw lastErr || new LlmError(FRIENDLY.default, { code: 'vision_failed' });
+  }
+
   /** 非流式，返回完整文本 */
   async complete({ system, turns, maxTokens, signal }) {
     let lastErr = null;
-    let sawDegenerate = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      // 第一次用用户配的参数；发现跑飞或撞长度上限后，用更稳的参数再要一遍
+    let budgetBump = 0; // 推理把 token 吃光导致空回复时，下一次把预算翻倍
+    const startedAt = Date.now();
+    // 显式兜底：有些调用方（测试/探针）直接构造实例或绕过 reload()，
+    // 以前 this.retryMaxAttempts 是 undefined 时循环一次都不跑，直接抛 empty。
+    const maxAttempts = Math.max(1, Math.floor(Number(this.retryMaxAttempts) || 6));
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      // 第一次用用户配的参数；发现跑飞或撞长度上限后，用更稳的参数再要一遍。
+      // 所有瞬时故障（连接抖动 + 200 空内容/坏 JSON）共用同一份重试预算，
+      // 预算或次数用尽之后才允许把兜底文案交给上层。
       const safe = attempt > 0;
       try {
         if (signal && signal.aborted) throw new LlmError('aborted', { code: 'aborted' });
-        const payload = this.buildPayload({ system, turns, stream: false, maxTokens, safe });
+        const payload = this.buildPayload({
+          system, turns, stream: false,
+          maxTokens: budgetBump || maxTokens,
+          safe,
+        });
         const { res } = await this._open(payload, { stream: false, signal });
         if (res.statusCode !== 200) throw await this._errorFrom(res, { signal });
         const raw = await this._readAll(res, { signal });
@@ -546,13 +737,26 @@ class DeepSeekClient {
         }
         const choice = (json && json.choices && json.choices[0]) || {};
         const text = String((choice.message && choice.message.content) || '').trim();
-        if (!text) throw new LlmError(FRIENDLY.empty, { code: 'empty' });
+        // 中转站 200 空内容 / JSON 截断都是连接不稳的表现，交给统一重试闸门。
+        if (!text) {
+          dumpEmptyResponse(payload, raw, 'complete');
+          // 推理模型可能把整份 max_tokens 花在思考上，正文一个字不剩。
+          // 这种空回复不是抖动，翻倍预算再试才有意义。
+          const used = Number(json && json.usage && json.usage.completion_tokens) || 0;
+          const budget = Number(payload.max_tokens) || 0;
+          if (choice.finish_reason === 'length' && budget && used >= budget * 0.9) {
+            budgetBump = Math.min(8000, budget * 2);
+            this.logger && this.logger.warn(
+              `空回复疑似思考吃光预算（${used}/${budget} token），下次重试放宽到 ${budgetBump}`
+            );
+          }
+          throw new LlmError(FRIENDLY.empty, { code: 'empty', retryable: true });
+        }
         const truncated = choice.finish_reason === 'length';
         const degenerate = looksDegenerate(text);
         if (degenerate && !safe) {
-          sawDegenerate = true;
           this.logger && this.logger.warn(`回复疑似跑飞（凑字/没标点）（${text.length} 字），换保守参数重试一次`);
-          continue;
+          throw new LlmError(FRIENDLY.default, { code: 'degenerate', retryable: true, detail: 'degenerate output' });
         }
         if (truncated && this.logger) {
           this.logger.warn(`回复达到单次生成预算（${text.length} 字）；保留已生成内容，不按短回复截断`);
@@ -565,13 +769,10 @@ class DeepSeekClient {
       } catch (err) {
         if (signal && signal.aborted) throw new LlmError('aborted', { code: 'aborted' });
         lastErr = err;
-        const llmErr = err instanceof LlmError ? err : new LlmError(FRIENDLY.default, { detail: String(err && err.message) });
-        if (!llmErr.retryable || attempt === 2 || llmErr.code === 'aborted') {
-          // 接口错误时如果之前已经拿到过跑飞的文本，至少给个能用的短句
-          if (sawDegenerate && llmErr.retryable) break;
-          throw llmErr;
-        }
-        await sleep(700, signal);
+        const llmErr = err instanceof LlmError
+          ? err
+          : new LlmError(FRIENDLY.network, { code: 'network', retryable: true, detail: String(err && err.message || err) });
+        await this._retryOrThrow(llmErr, { attempt, startedAt, label: '回复生成', signal });
       }
     }
     if (lastErr) throw lastErr;
@@ -591,6 +792,16 @@ class DeepSeekClient {
     if (this.isMock) {
       return { ...base, ok: false, ms: Date.now() - started, message: FRIENDLY.nokey };
     }
+    // 连接测试是设置页上的即时反馈，不该跟着生产重试预算等满 90 秒。
+    // 设置页用的是临时实例（生产客户端不受影响），这里临时收窄并在结束时恢复。
+    // 关键：单次超时必须小于总预算，否则一次请求就把预算吃光，
+    // 页面上看起来就是「点一次测试、等半分钟、然后直接超时」。
+    const savedBudget = this.retryBudgetMs;
+    const savedAttempts = this.retryMaxAttempts;
+    const savedTimeout = this.timeoutMs;
+    this.timeoutMs = Math.min(savedTimeout, 6000);
+    this.retryBudgetMs = Math.min(savedBudget, 15000);
+    this.retryMaxAttempts = Math.min(savedAttempts, 2);
     try {
       const sample = await this.complete({
         system: '你是连接测试助手。',
@@ -604,6 +815,10 @@ class DeepSeekClient {
       // 把原始错误也带出来，方便判断是额度、Key 还是网络
       const detail = (err && (err.detail || err.message)) || '';
       return { ...base, ok: false, ms: Date.now() - started, message, detail: String(detail).slice(0, 300) };
+    } finally {
+      this.retryBudgetMs = savedBudget;
+      this.retryMaxAttempts = savedAttempts;
+      this.timeoutMs = savedTimeout;
     }
   }
 
@@ -659,4 +874,4 @@ class DeepSeekClient {
   }
 }
 
-module.exports = { DeepSeekClient, LlmError, FRIENDLY, parseSseLines, friendlyForStatus, looksDegenerate, cutToSentence };
+module.exports = { DeepSeekClient, LlmError, FRIENDLY, parseSseLines, friendlyForStatus, looksDegenerate, cutToSentence, isTransientError };

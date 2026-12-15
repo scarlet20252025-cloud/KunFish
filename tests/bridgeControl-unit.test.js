@@ -61,6 +61,7 @@ test('start uses the fixed interactive scheduled task and waits for fresh ready 
 test('restart failure keeps PAUSED, restores watchdog schedule and does not claim success', async () => {
   const h = harness({ taskState: 'Ready', readyPid: 1100, processValid: true, watchdogState: 'Ready', paused: true, readyInstanceId: 'old-instance', heartbeatSeq: 7 });
   h.state.readyAgeSec = 1;
+  let enableAfterPause = false;
   h.ctl = createWindowsBridgeController({
     root: 'C:\\fake\\KunFish',
     runPowerShell: async (script) => { h.calls.push(script); if (script.includes('ConvertTo-Json')) return JSON.stringify(h.state); if (script.includes('Disable-ScheduledTask')) h.state.watchdogState = 'Disabled'; if (script.includes('Enable-ScheduledTask')) { h.state.watchdogState = 'Ready'; enableAfterPause = true; } if (script.includes('Stop-ScheduledTask -TaskName \'WhaleGirl-Bridge\'')) h.state.taskState = 'Ready'; if (script.includes('Stop-Process -Id')) {h.state.processValid=false;h.state.readyPid=0;} if (script.includes('Start-ScheduledTask -TaskName \'WhaleGirl-Bridge\'')) {h.state.taskState='Running';h.state.processValid=true;h.state.readyPid=22002;h.state.readyAt=new Date().toISOString();} return 'ok'; },
@@ -69,6 +70,22 @@ test('restart failure keeps PAUSED, restores watchdog schedule and does not clai
   const r = await h.ctl.restart();
   assert.equal(r.ok, false);
   assert.equal(r.status, 504);
-  assert.match(r.error, /PAUSED/);
-  assert.equal(h.calls.some((s) => s.includes('Enable-ScheduledTask')), true, 'watchdog schedule is restored; PAUSED gate prevents bridge relaunch');
+  // 2026-11 起：失败后必须把 PAUSED 清掉、看门狗恢复，否则用户点一次失败就再也起不来。
+  assert.ok(h.calls.some((s) => s.includes('PAUSED')), '要处理 PAUSED 门');
+  assert.ok(h.calls.some((s) => s.includes("Remove-Item -LiteralPath $pause")), '失败后要清掉 PAUSED');
+  assert.equal(h.calls.some((s) => s.includes('Enable-ScheduledTask')), true, 'watchdog schedule is restored');
+});
+
+test('状态查询带短 TTL 缓存，避免每次轮询都起外部进程', async () => {
+  let snapshots = 0;
+  const ctl = createWindowsBridgeController({
+    root: 'C://fake//KunFish',
+    runPowerShell: async () => 'ok',
+    getSnapshot: async () => { snapshots++; return { taskState: 'Ready', processValid: false, paused: true, watchdogState: 'Ready' }; },
+    heartbeat: () => ({ online: false }),
+  });
+  await ctl.status();
+  await ctl.status();
+  await ctl.status();
+  assert.equal(snapshots, 1, '8 秒内多次查询应复用同一份快照');
 });
