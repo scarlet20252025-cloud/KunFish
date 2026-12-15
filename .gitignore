@@ -35,3 +35,8 @@ wechatauto_ocr_tmp.png
 # 备份文件（2026-11-04 加）
 *.bak-*
 
+
+# 一次性调试产物（2026-12 整理）
+debug-inline.js
+tools/evidence-*
+web/*.failed-cleanup-*

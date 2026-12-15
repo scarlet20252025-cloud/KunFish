@@ -1,0 +1,5 @@
+from wechatauto.db import WeChatDB
+from wechatauto.media import MediaDownloader
+from pathlib import Path
+import subprocess,json
+root=r'C:\Users\Administrator\Documents\xwechat_files';db=WeChatDB(db_dir=root,account='wxid_xkzz06l7p3do29_47ef');dl=MediaDownloader(db,save_dir=r'D:\\whale-girl\\data\\media-cache');row=db.get_message_row('wxid_o8kbgl7wfjsy12',66,local_type=3);md5=dl._img_md5(row);files=dl._image_files('wxid_o8kbgl7wfjsy12',md5);raw=dl.decrypt_image(files['mid'][0]);hevc=dl._extract_hevc(raw);out=Path(r'D:\\image-probe');out.mkdir(exist_ok=True);src=out/'mid.hevc';dst=out/'manual.jpg';src.write_bytes(hevc or b'');exe=r'D:\\whale-girl\\runtime\\ffmpeg\\bin\\ffmpeg.exe';r=subprocess.run([exe,'-y','-v','error','-f','hevc','-i',str(src),'-frames:v','1',str(dst)],capture_output=True,timeout=30);print(json.dumps({'exe':exe,'raw':len(raw),'hevc':len(hevc or b''),'code':r.returncode,'stderr':r.stderr.decode('utf8','replace'),'out':dst.stat().st_size if dst.exists() else 0},ensure_ascii=False))

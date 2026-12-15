@@ -1,0 +1,11 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const target = path.resolve(process.argv[2] || 'server.js');
+let source = fs.readFileSync(target, 'utf8');
+const route = /(const rawEmotion = String\(q\.searchParams\.get\('emotion'\) \|\| ''\);\r?\n\s+const emotion = stickers\.normalizeEmotion\(rawEmotion\) \|\| rawEmotion;\r?\n\s+const name = String\(q\.searchParams\.get\('name'\) \|\| q\.searchParams\.get\('file'\) \|\| ''\);\r?\n\s+const dir = stickers\.stickerDir\(config, config\.root\);\r?\n)\s+const file = stickers\.resolveImage\(dir, emotion, name\);/g;
+const matches = [...source.matchAll(route)];
+if (matches.length !== 1) throw new Error(`expected one image route, found ${matches.length}`);
+source = source.replace(route, `$1          const galleryCategory = String(q.searchParams.get('galleryCategory') || '');\n          const file = galleryCategory\n            ? stickers.resolveGalleryImage(dir, galleryCategory, name)\n            : stickers.resolveImage(dir, emotion, name);`);
+fs.writeFileSync(target, source, 'utf8');
+console.log(`patched gallery preview route in ${target}`);
