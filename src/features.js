@@ -35,6 +35,14 @@ const REGISTRY = [
     default: true,
   },
   {
+    key: 'factsV2',
+    path: 'features.factsV2',
+    label: '结构化事实记忆 v2（实验）',
+    desc: '自述抽成带证据/时效的事实（FactStore），检索后注入提示词；异值会标旧事实 superseded。关闭=只用旧 notes。',
+    default: false,
+    experimental: true,
+  },
+  {
     key: 'personaVerifier',
     path: 'features.personaVerifier',
     label: '发送前人格自检',

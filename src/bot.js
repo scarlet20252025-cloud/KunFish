@@ -21,6 +21,8 @@ const persona = require('./persona');
 const { buildMemeThread } = require('./memeContext');
 const features = require('./features');
 const personaVerifier = require('./persona/verifier');
+const addressJudgeLib = require('./persona/addressedness');
+const { FactStore } = require('./persona/facts');
 const { matchMaster } = require('./master');
 const links = require('./links');
 const stickers = require('./stickers');
@@ -705,6 +707,18 @@ class Bot {
       try {
         const facts = extractSelfFacts(clean.text);
         for (const fact of facts) this.store.addNote(key, msg.senderId, fact);
+        if (facts.length && features.isOn(this.config, 'factsV2')) {
+          try {
+            const fs = this._factsOf(key);
+            for (const fact of facts) {
+              fs.addFact({
+                subject: msg.senderName || msg.senderId || '对方', predicate: '自述', value: fact,
+                evidence: [msg.msgId || ('t' + nowMs)], confidence: 0.7, by: msg.senderId, at: nowMs,
+              });
+            }
+            this.store.getState(key).factsData = fs.toJSON();
+          } catch (e) { this.logger && this.logger.warn('事实入库失败：' + (e && e.message)); }
+        }
       } catch { /* ignore */ }
     }
     const state = session.state || {};
@@ -875,6 +889,27 @@ class Bot {
       if (guard && talkingToOthers && this.logger) {
         this.logger.info(`[group] 判定在跟别人说话，不接：${said.slice(0, 24)}`);
       }
+    }
+    // 群聊「模糊区间」交给 judge（features.addressJudge）：规则说 unknown 才问，precision-first 阈值 0.7
+    if (!trigger.wake && isGroup && features.isOn(this.config, 'addressJudge') && String(clean.text || '').trim()) {
+      try {
+        const aliases = persona.aliasList(this.config);
+        const rg = addressJudgeLib.ruleGate({
+          text: clean.text, atMe, mentionedNames: msg.mentionedNames || [], replyToBot: msg.replyToBot,
+          replyToName: msg.replyToName, nameAddressed: msg.nameAddressed, aliases,
+        });
+        const cooldownMs = (Number(this.config.group.cooldownSec) || 0) * 1000;
+        const tooSoon = Number(state.lastReplyAt) + cooldownMs > nowMs;
+        if (rg.decided === 'unknown' && !tooSoon) {
+          const recent = this.store.messages(key, 8).filter((m) => m && m.text).slice(-4);
+          const context = recent.map((m) => `${m.role === 'assistant' ? '鲲鲲' : (m.name || '群友')}: ${String(m.text).slice(0, 80)}`).join('\n');
+          const speakers = [...new Set(this.store.messages(key, 30).filter((m) => m && m.role === 'user').map((m) => m.name).filter(Boolean))].slice(0, 12);
+          const judge = async ({ system, user }) => this.llm.complete({ system, turns: [{ role: 'user', content: user }] });
+          const jr = await addressJudgeLib.judgeAddressedness({ text: clean.text, context, speakers, judge, threshold: 0.7 });
+          this.logger && this.logger.info(`[group] addressJudge → addressed_to=${jr.addressedTo} conf=${jr.confidence} speak=${jr.speak}`);
+          if (jr.speak) { trigger.wake = true; trigger.reason = 'judge_addressed'; }
+        }
+      } catch (e) { this.logger && this.logger.warn('addressJudge 失败（沿用原判定）：' + (e && e.message)); }
     }
     if (!trigger.wake) {
       return { action: 'ignore', reason: trigger.reason, key, msg, atMe };
@@ -1168,6 +1203,13 @@ class Bot {
     });
     // 图片是这条消息的一部分：这句话必须和图片在同一次生成里，不能让她只看见一段转述。
     if (msg.visionImages && msg.visionImages.length) system += '\n\n' + IMAGE_SYSTEM_NOTE;
+    // 记忆层 v2（features.factsV2）：注入与本句相关的「事实（带证据/时效）」，不再只能靠最近 N 轮
+    if (features.isOn(this.config, 'factsV2') && String(msg.cleanText || msg.text || '').trim()) {
+      try {
+        const fb = this.factsPromptBlock(key, msg, nowMs);
+        if (fb) system += fb;
+      } catch (e) { /* 记忆检索失败不影响回复 */ }
+    }
     const turns = this.buildTurns(msg, hasText ? history.slice(0, -1) : history);
     if (this.config._settingsProbe === true) {
       return { action: 'reply', key, msg, atMe, system, turns, mock: false, reason: 'settings_probe' };
@@ -1691,6 +1733,26 @@ class Bot {
       if (this.logger) this.logger.warn('挑表情包失败：' + (err && err.message ? err.message : err));
       return null;
     }
+  }
+
+  /** 记忆层 v2：取当前会话的事实存储（挂 state.factsData，随 store.json 持久化） */
+  _factsOf(key) {
+    const state = this.store.getState(key);
+    if (!state.factsData || !Array.isArray(state.factsData.facts)) state.factsData = { facts: [] };
+    return new FactStore({ data: state.factsData });
+  }
+
+  /** 生成与本条消息相关的「记得的事」块（fact 检索：关键词+时效+证据；只返回字符串） */
+  factsPromptBlock(key, msg, nowMs) {
+    const state = this.store.getState(key);
+    const fs = this._factsOf(key);
+    const text = String(msg.cleanText || msg.text || '');
+    const hits = fs.search({ text, limit: 6, now: nowMs });
+    if (!hits.length) return '';
+    const lines = fs.toPromptLines(hits);
+    state.factsData = fs.toJSON();
+    if (!lines || !lines.length) return '';
+    return '\n\n【记得的事（带证据/时效；冲突以新的为准，别否认刚说过的）】\n' + lines.join('\n');
   }
 
   /**
