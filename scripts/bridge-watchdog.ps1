@@ -26,6 +26,27 @@ $proc = Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object
 $pids = ($proc | ForEach-Object { $_.ProcessId }) -join ','
 
 if (-not $proc) {
+  # 崩溃循环保护（2026-12-20）：30 分钟内掉 3 次以上 → 自动放 PAUSED 门等人工，别每 2 分钟拉一次陪微信一起崩
+  $rstFile = Join-Path $root 'data\bridge-restarts.json'
+  $nowD = Get-Date
+  $rst = @()
+  try {
+    if (Test-Path $rstFile) {
+      $raw = Get-Content $rstFile -Raw -ErrorAction SilentlyContinue
+      if ($raw) { $rst = @(($raw | ConvertFrom-Json) | ForEach-Object { [datetime]$_ }) }
+    }
+  } catch { $rst = @() }
+  $rst = @($rst | Where-Object { $d = ($nowD - $_).TotalMinutes; $d -ge 0 -and $d -le 30 })
+  if ($rst.Count -ge 3) {
+    W ('bridge crash loop: ' + $rst.Count + ' restarts within 30min -> auto PAUSED, stop auto-restart')
+    if (-not (Test-Path -LiteralPath $paused)) {
+      Set-Content -Path $paused -Value ('auto-paused ' + $nowD.ToString('yyyy-MM-dd HH:mm:ss') + ' after ' + $rst.Count + ' restarts in 30min') -Encoding UTF8
+    }
+    try { (@($rst | ForEach-Object { $_.ToString('o') }) | ConvertTo-Json -Compress) | Set-Content -Path $rstFile -Encoding UTF8 } catch { }
+    exit 0
+  }
+  $rst += $nowD
+  try { (@($rst | ForEach-Object { $_.ToString('o') }) | ConvertTo-Json -Compress) | Set-Content -Path $rstFile -Encoding UTF8 } catch { }
   W 'bridge NOT running -> restart'
   if (Test-Path -LiteralPath $paused) { W 'PAUSED appeared; skip'; exit 0 }
   try { Start-ScheduledTask -TaskName $taskName -ErrorAction Stop; W 'restart issued' }
