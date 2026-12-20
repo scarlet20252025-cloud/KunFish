@@ -25,8 +25,13 @@
   textarea { resize:vertical; line-height:1.6; }
   input:focus, textarea:focus { border-color:rgba(87,214,255,.55); }
   .row { margin-bottom:12px; }
-  .chk { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text); margin:6px 0; }
+  .chk { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text); margin:6px 0; flex-wrap:wrap; }
   .chk input { width:auto; }
+  .feat-item { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:rgba(2,14,26,.35); margin-bottom:0; }
+  .feat-item .chk { margin:2px 0 6px; }
+  .feat-item .hint { margin-top:0; }
+  .feat-item .tag { margin-left:2px; }
+  .feat-item .key { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:rgba(169,207,228,.72); }
   .hint { color:var(--dim); font-size:12px; margin-top:4px; line-height:1.5; }
   .bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:6px; }
   button { cursor:pointer; font-family:inherit; font-size:13px; color:var(--text); background:rgba(87,214,255,.12);
@@ -94,6 +99,14 @@
       <div><label>自定义提示词</label><span class="tag" id="personaPromptState">—</span></div>
     </div>
     <div class="bar"><a href="/persona">打开唯一人格编辑入口 →</a></div>
+  </div>
+
+  <div class="card" id="personaV2Card">
+    <h2>🧬 人格系统 v2</h2>
+    <div class="sub">这 4 个开关和调试台「功能开关」读的是同一份登记表（/api/features），切换后立即写回 config.json；关掉 = 回到旧行为。人格内容仍只在「鲲鲲调教台」维护。</div>
+    <div class="grid2" id="personaV2List"><div class="hint">读取中…</div></div>
+    <div class="hint" id="personaV2Status">记忆层：facts / quotes 由 features.factsV2 控制；人格规则分层由 features.personaRulesV2 控制；发送前自检由 features.personaVerifier 控制；群聊接话判定由 features.addressJudge 控制。<span id="personaV2Memory"></span></div>
+    <div class="bar"><button id="personaV2Refresh" type="button">↻ 刷新开关状态</button><span class="count" id="personaV2Msg"></span></div>
   </div>
 
   <div class="card" id="runtimeSettingsCard">
@@ -537,6 +550,113 @@
       .finally(function () { btn.disabled = false; });
   }
 
+  /* ---------------- 人格系统 v2 开关（与调试台共用 /api/features） ---------------- */
+  // 4 个 key 与 src/features.js 的 REGISTRY 一致；label/desc 以接口返回为准，接口缺失时用这里的兜底文案。
+  var PERSONA_V2_KEYS = ['personaRulesV2', 'personaVerifier', 'addressJudge', 'factsV2'];
+  var PERSONA_V2_FALLBACK = {
+    personaRulesV2: { label: '人格规则分层 v2（核心/场合/说话习惯）', desc: '把 CORE_TEMPER 按三类重排并加节标题，去掉重复规则。关闭=旧版平铺文本。' },
+    personaVerifier: { label: '发送前人格自检', desc: '发出前对回复做一次硬伤检查（AI身份泄漏 / 否认自己刚说过的话 / @错人），命中就按违规点重写一次；规则失败不影响发送。默认关，调试台可开。' },
+    addressJudge: { label: '群聊接话判定 judge（实验）', desc: '模糊的群消息（含“你”/问句但不是点名）交给小模型判是不是在跟她说话。关闭=只用规则闸门。' },
+    factsV2: { label: '结构化事实记忆 v2（实验）', desc: '自述抽成带证据/时效的事实（FactStore），检索后注入提示词；异值会标旧事实 superseded。关闭=只用旧 notes。' }
+  };
+
+  function personaV2Out(text, bad) {
+    var el = $('personaV2Msg');
+    if (!el) return;
+    el.textContent = text;
+    el.style.color = bad ? 'var(--bad)' : (String(text).indexOf('✅') === 0 ? 'var(--ok)' : '');
+  }
+
+  function paintPersonaV2State(stateEl, on) {
+    stateEl.className = 'tag' + (on ? ' ok' : '');
+    stateEl.textContent = on ? '当前：开' : '当前：关';
+  }
+
+  function personaV2Item(key, feature) {
+    var meta = PERSONA_V2_FALLBACK[key] || {};
+    var item = document.createElement('div');
+    item.className = 'row feat-item';
+    item.dataset.featureKey = key;
+    var label = document.createElement('label');
+    label.textContent = (feature && feature.label) || meta.label || key;
+    var desc = document.createElement('div');
+    desc.className = 'hint';
+    desc.textContent = (feature && feature.desc) || meta.desc || '';
+    var chkWrap = document.createElement('div');
+    chkWrap.className = 'chk';
+    var box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = 'pv2_' + key;
+    box.dataset.featureKey = key;
+    box.checked = Boolean(feature && feature.value);
+    box.disabled = !feature;
+    label.setAttribute('for', box.id);
+    var stateEl = document.createElement('span');
+    stateEl.className = 'tag';
+    paintPersonaV2State(stateEl, box.checked);
+    var tip = document.createElement('span');
+    tip.className = 'key';
+    tip.textContent = feature ? ('features.' + key) : ('后端未注册 features.' + key + '，暂不可切换');
+    chkWrap.appendChild(box);
+    chkWrap.appendChild(stateEl);
+    chkWrap.appendChild(tip);
+    box.addEventListener('change', function () {
+      var want = box.checked;
+      box.disabled = true;
+      personaV2Out('保存中…' + key);
+      return fetch('/api/features', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: key, value: want })
+        })
+        .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d.ok) throw new Error(d.error || '保存失败'); return d; }); })
+        .then(function (d) {
+          var saved = d.value === undefined ? want : Boolean(d.value);
+          box.checked = saved;
+          paintPersonaV2State(stateEl, saved);
+          personaV2Out('✅ ' + key + ' → ' + (saved ? '开' : '关'));
+          toast('已保存：' + ((feature && feature.label) || meta.label || key) + (saved ? ' 开启' : ' 关闭'));
+        })
+        .catch(function (e) {
+          box.checked = !want;
+          personaV2Out('❌ ' + e.message, true);
+        })
+        .finally(function () { box.disabled = !feature; });
+    });
+    item.appendChild(label);
+    item.appendChild(chkWrap);
+    item.appendChild(desc);
+    return item;
+  }
+
+  function renderPersonaV2(features) {
+    var host = $('personaV2List');
+    if (!host) return;
+    host.textContent = '';
+    var byKey = {};
+    (features || []).forEach(function (f) { if (f && f.key) byKey[f.key] = f; });
+    PERSONA_V2_KEYS.forEach(function (key) { host.appendChild(personaV2Item(key, byKey[key] || null)); });
+  }
+
+  function loadPersonaV2() {
+    var host = $('personaV2List');
+    if (!host) return Promise.resolve();
+    return fetch('/api/features', { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d.ok) throw new Error(d.error || '读取开关失败'); return d; }); })
+      .then(function (d) {
+        renderPersonaV2(d.features);
+        personaV2Out('已读取 ' + PERSONA_V2_KEYS.length + ' 个开关');
+      })
+      .catch(function (e) {
+        host.textContent = '';
+        var err = document.createElement('div');
+        err.className = 'hint';
+        err.textContent = '读取失败：' + e.message;
+        host.appendChild(err);
+        personaV2Out('❌ ' + e.message, true);
+      });
+  }
+
   function loadAll() {
     $('stateMsg').textContent = '读取中…';
     Promise.all([
@@ -561,6 +681,13 @@
       $('gFreeChat').checked = Boolean(g.freeChat);
       $('gFreeChanceInput').value = Math.round(Number(g.freeChatChance || 0) * 100);
       $('gLimits').textContent = (g.cooldownSec == null ? '—' : g.cooldownSec + ' 秒冷却') + ' · ' + (g.maxRepliesPerHour == null ? '—' : g.maxRepliesPerHour + ' 条/时');
+      var v2Memory = $('personaV2Memory');
+      if (v2Memory) {
+        var mem = st.memory || {};
+        v2Memory.textContent = ' 当前记忆：' + (mem.sessions == null ? '—' : mem.sessions) + ' 个会话 · '
+          + (mem.messages == null ? '—' : mem.messages) + ' 条消息 · '
+          + (mem.notes == null ? '—' : mem.notes) + ' 条笔记（/api/status）。';
+      }
       $('stateMsg').textContent = '已读取 · ' + (st.name || '') + ' v' + (st.version || '');
     }).catch(function (e) {
       $('stateMsg').textContent = '';
@@ -569,10 +696,12 @@
   }
 
   $('saveRuntimeBtn').addEventListener('click', saveRuntimeSettings);
-  $('reloadBtn').addEventListener('click', loadAll);
+  $('personaV2Refresh').addEventListener('click', loadPersonaV2);
+  $('reloadBtn').addEventListener('click', function () { loadAll(); loadPersonaV2(); });
 
   loadAll();
   loadModelSettings();
+  loadPersonaV2();
 })();
 </script>
 </body>
