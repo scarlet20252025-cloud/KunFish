@@ -43,6 +43,14 @@ const REGISTRY = [
     experimental: true,
   },
   {
+    key: 'personaRulesV2',
+    path: 'features.personaRulesV2',
+    label: '人格规则分层 v2（核心/场合/说话习惯）',
+    desc: '把 CORE_TEMPER 按三类重排并加节标题，去掉重复规则。关闭=旧版平铺文本。',
+    default: false,
+    experimental: true,
+  },
+  {
     key: 'personaVerifier',
     path: 'features.personaVerifier',
     label: '发送前人格自检',

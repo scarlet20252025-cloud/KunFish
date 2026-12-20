@@ -429,6 +429,19 @@ const CORE_TEMPER = [
   '- 「认识」在聊天里就是「知道/了解」：别人说「你居然认识某某」是在说你懂这个梗，不是问你跟他熟不熟，别抬杠式否认；自己上一条提过的名字，下一条不许说不认识。',
 ].join('\n');
 
+const personaRulesLib = require('./persona/rules');
+
+/** S3（2026-12-20）：features.personaRulesV2 打开时把规则按「核心/场合/说话习惯」重排；失败回退原版 */
+function coreTemperBlock(config) {
+  if (config && config.features && config.features.personaRulesV2) {
+    try {
+      const out = personaRulesLib.renderRulesV2(CORE_TEMPER);
+      if (out) return out;
+    } catch (e) { /* 回退原版 */ }
+  }
+  return CORE_TEMPER;
+}
+
 /** 幽默是可选尾巴，不得替代答案；抽象必须有语义锚点。 */
 const HUMOR_GUIDE = [
   '【幽默与抽象：按场合启用】',
@@ -608,7 +621,7 @@ function buildSystem({ config, msg, profile, notes = [], now = new Date() }) {
     if (msg.fightTarget) {
       roastTail += '\n\n【目标处理】只有当前消息确实在攻击主人时才称呼该目标；用一句不带脏字的短回击后收尾，不要求围攻或连续追骂。';
     }
-    return custom + '\n\n' + CORE_TEMPER + '\n\n' + HUMOR_GUIDE + '\n\n' + ABSTRACT_RUNTIME_GUIDANCE + '\n\n' + scene + '\n' + nowLine + '\n' + tone + masterBlock + '\n' + tease + '\n' + netRule + '\n' + noMetaRule + webBlock + styleBlock + memeBlock + abbrevText + fightBlock + roastTail + (stickerBlock ? '\n\n' + stickerBlock : '') + '\n\n' + sharedGuidance;
+    return custom + '\n\n' + coreTemperBlock(config) + '\n\n' + HUMOR_GUIDE + '\n\n' + ABSTRACT_RUNTIME_GUIDANCE + '\n\n' + scene + '\n' + nowLine + '\n' + tone + masterBlock + '\n' + tease + '\n' + netRule + '\n' + noMetaRule + webBlock + styleBlock + memeBlock + abbrevText + fightBlock + roastTail + (stickerBlock ? '\n\n' + stickerBlock : '') + '\n\n' + sharedGuidance;
   }
   const name = config.persona.name;
   const isGroup = msg.chatType === 'group';
@@ -643,7 +656,7 @@ function buildSystem({ config, msg, profile, notes = [], now = new Date() }) {
     // 训练数据永远是过去：问「最新/出到几/多少钱」时，没有联网资料就承认不知道，别拿旧型号当现状
     '- 涉及「最新 / 现在出到几 / 今年 / 多少钱 / 什么型号 / 哪个版本」这类会变的事：**不要拿训练数据当现状**。'
       + '有本次联网资料时只据可靠证据说明能确认的部分；没有有效资料时具体说明当前事实尚未核实，不要照抄固定推脱台词，也别把几年前的型号当最新。',
-    CORE_TEMPER
+    coreTemperBlock(config)
   );
 
   const masterCfg = (config.persona && config.persona.master) || {};
