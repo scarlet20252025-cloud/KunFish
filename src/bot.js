@@ -23,6 +23,8 @@ const features = require('./features');
 const personaVerifier = require('./persona/verifier');
 const addressJudgeLib = require('./persona/addressedness');
 const { FactStore } = require('./persona/facts');
+const quotesLib = require('./persona/quotes');
+const consolidateLib = require('./persona/consolidate');
 const { matchMaster } = require('./master');
 const links = require('./links');
 const stickers = require('./stickers');
@@ -722,6 +724,10 @@ class Bot {
       } catch { /* ignore */ }
     }
     const state = session.state || {};
+    // S4（2026-12-20）：原话逐字双轨 + 换日巩固（facts 降权 / quotes 裁剪 / episode）；失败不影响主流程
+    if (this.config._settingsProbe !== true && String(clean.text || '').trim() && features.isOn(this.config, 'factsV2')) {
+      try { this.noteQuoteAndConsolidate(key, msg, clean.text, nowMs); } catch (e) { /* 忽略 */ }
+    }
     const muted = state.mutedUntil > nowMs;
 
     // 识别「唯一的主人」（配置里 master.names / master.wxids）
@@ -1742,17 +1748,42 @@ class Bot {
     return new FactStore({ data: state.factsData });
   }
 
+  /** S4：原话入库 + 换日巩固（确定性、零 LLM 成本；失败由调用方吞） */
+  noteQuoteAndConsolidate(key, msg, text, nowMs) {
+    const st = this.store.getState(key);
+    const qd = (st.quotesData && Array.isArray(st.quotesData.quotes)) ? st.quotesData : { quotes: [] };
+    const r = quotesLib.addQuote(qd.quotes, {
+      speaker: msg.senderName || '群友', text, msgId: msg.msgId || ('q' + nowMs), at: nowMs,
+    });
+    st.quotesData = { quotes: r.quotes };
+    const ymd = consolidateLib.ymdLocal(nowMs);
+    if (st.consolidatedDay !== ymd) {
+      const res = consolidateLib.consolidateDay({ state: st, nowMs, messages: this.store.messages(key, 200) });
+      this.logger && this.logger.info(res.summary);
+    }
+  }
+
   /** 生成与本条消息相关的「记得的事」块（fact 检索：关键词+时效+证据；只返回字符串） */
   factsPromptBlock(key, msg, nowMs) {
     const state = this.store.getState(key);
     const fs = this._factsOf(key);
     const text = String(msg.cleanText || msg.text || '');
     const hits = fs.search({ text, limit: 6, now: nowMs });
-    if (!hits.length) return '';
-    const lines = fs.toPromptLines(hits);
-    state.factsData = fs.toJSON();
-    if (!lines || !lines.length) return '';
-    return '\n\n【记得的事（带证据/时效；冲突以新的为准，别否认刚说过的）】\n' + lines.join('\n');
+    const lines = hits.length ? fs.toPromptLines(hits) : [];
+    if (hits.length) state.factsData = fs.toJSON();
+    let out = lines.length
+      ? '\n\n【记得的事（带证据/时效；冲突以新的为准，别否认刚说过的）】\n' + lines.join('\n')
+      : '';
+    // S4 原话轨：逐字引用（与推断冲突时以原话为准）
+    try {
+      const qs = (state.quotesData && Array.isArray(state.quotesData.quotes)) ? state.quotesData.quotes : [];
+      if (qs.length) {
+        const qh = quotesLib.searchQuotes(qs, { text, limit: 2, now: nowMs, speakers: [msg.senderName || ''] });
+        const ql = quotesLib.toPromptLines(qh);
+        if (ql.length) out += '\n\n【原话（逐字，谁说的；与上面推断冲突时以这为准）】\n' + ql.join('\n');
+      }
+    } catch (e) { /* 忽略 */ }
+    return out;
   }
 
   /**
