@@ -20,6 +20,7 @@
 const persona = require('./persona');
 const { buildMemeThread } = require('./memeContext');
 const features = require('./features');
+const personaVerifier = require('./persona/verifier');
 const { matchMaster } = require('./master');
 const links = require('./links');
 const stickers = require('./stickers');
@@ -1692,6 +1693,39 @@ class Bot {
     }
   }
 
+  /**
+   * 发送前人格自检（features.personaVerifier）。
+   * 规则先筛（零成本），命中再把候选问题和回复交给 judge（同一模型 JSON）复核；
+   * 违规 → 只把“哪条不对”告诉主模型重写一次。任何一步失败都不阻塞发送。
+   */
+  async verifyOutgoing(decision, text) {
+    const msg = (decision && decision.msg) || {};
+    const ctx = {
+      currentSpeaker: msg.senderName || '',
+      ownRecent: (decision.ownList || []).slice(-2),
+      aliases: persona.aliasList(this.config),
+      maxChars: 0, // 长度策略交给 splitBubbles，这里不误伤长回复
+      currentText: msg.cleanText || msg.text || '',
+      recentText: (decision.heardList || []).slice(-3).join('\n'),
+    };
+    const judge = async ({ system, user }) => this.llm.complete({
+      system, turns: [{ role: 'user', content: user }],
+    });
+    const v = await personaVerifier.verifyReply({ reply: text, ctx, judge, alwaysJudge: false });
+    if (v.ok) return { rewritten: false, text };
+    this.logger && this.logger.warn('发送前自检命中：' + v.issues.map((x) => x.type).join(',') + '，重写一次');
+    const note = personaVerifier.buildRewriteNote(v.issues);
+    try {
+      const sys = String(decision.system || '') + '\n\n【发送前自检没通过，按以下要求重写，其余风格照旧】' + note;
+      const retry = await this.llm.complete({ system: sys, turns: decision.turns });
+      const rt = String(retry == null ? '' : retry).trim();
+      if (rt) return { rewritten: true, text: rt };
+    } catch (e) {
+      this.logger && this.logger.warn('自检重写失败，沿用原回复：' + (e && e.message));
+    }
+    return { rewritten: false, text };
+  }
+
   finalize(decision, text, { error = false } = {}) {
     const rawReply = String(text == null ? '' : text);
     const cleanedReply = cleanModelReply(text, (decision && decision.msg && (decision.msg.cleanText || decision.msg.text)) || '');
@@ -2046,6 +2080,15 @@ class Bot {
       }
     }
     text = String(text == null ? '' : text).trim();
+    // 发送前自检（2026-12-20）：只对真实生成的回复做；canned/mock 跳过，开关在 features.personaVerifier
+    if (!decision.canned && !decision.mock && text && features.isOn(this.config, 'personaVerifier')) {
+      try {
+        const ver = await this.verifyOutgoing(decision, text);
+        if (ver && ver.rewritten && ver.text) text = ver.text;
+      } catch (e) {
+        this.logger && this.logger.warn('发送前自检出错（已跳过）：' + (e && e.message));
+      }
+    }
     // 成功回复一次就清掉失败冷却，线路再坏时兜底还能正常说话。
     try { lastFailedReplyAt.delete(this.sessionKey(decision.msg)); } catch { /* ignore */ }
     const bubbles = this.finalize(decision, text);

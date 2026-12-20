@@ -35,6 +35,22 @@ const REGISTRY = [
     default: true,
   },
   {
+    key: 'personaVerifier',
+    path: 'features.personaVerifier',
+    label: '发送前人格自检',
+    desc: '发出前对回复做一次硬伤检查（AI身份泄漏 / 否认自己刚说过的话 / @错人），命中就按违规点重写一次；规则失败不影响发送。默认关，调试台可开。',
+    default: false,
+    experimental: true,
+  },
+  {
+    key: 'addressJudge',
+    path: 'features.addressJudge',
+    label: '群聊接话判定 judge（实验）',
+    desc: '模糊的群消息（含“你”/问句但不是点名）交给小模型判是不是在跟她说话。关闭=只用规则闸门。',
+    default: false,
+    experimental: true,
+  },
+  {
     key: 'fightQuoteCheck',
     path: 'features.fightQuoteCheck',
     label: '开怼前必须引用对方原话',
