@@ -1674,6 +1674,61 @@ def main():
         found.sort(reverse=True)
         return found[0][2]
 
+    def close_preview_windows():
+        """关掉微信残留的「图片和视频」查看窗（2026-12-20）。
+
+        残留预览窗会让 media.py 的「只把新出现的窗口算作点开成功」永远不成立
+        （日志：屏幕上已有 1 个预览窗），原件就一直取不到。处理图片消息前与启动后各清一次，
+        只动 Weixin 进程里标题含「图片和视频」的窗口。
+        """
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        closed = []
+
+        def _pname(pid):
+            try:
+                h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+                if not h:
+                    return ""
+                try:
+                    buf = ctypes.create_unicode_buffer(260)
+                    n = wintypes.DWORD(260)
+                    if ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                        return buf.value
+                finally:
+                    ctypes.windll.kernel32.CloseHandle(h)
+            except Exception:
+                pass
+            return ""
+
+        def _cb(hwnd, lparam):
+            try:
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if "weixin.exe" not in _pname(pid.value).lower():
+                    return True
+                ln = user32.GetWindowTextLengthW(hwnd)
+                if ln <= 0:
+                    return True
+                tb = ctypes.create_unicode_buffer(ln + 1)
+                user32.GetWindowTextW(hwnd, tb, ln + 1)
+                if "图片和视频" in tb.value.strip():
+                    user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+                    closed.append(tb.value.strip())
+            except Exception:
+                pass
+            return True
+
+        try:
+            cb = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(_cb)
+            user32.EnumWindows(cb, 0)
+        except Exception:
+            return 0
+        if closed:
+            log("已关闭残留的微信「图片和视频」预览窗：%d 个" % len(closed))
+        return len(closed)
+
     def wechat_window_alive():
         """微信主窗现在是否还存在（每次现找，不缓存 —— 微信窗口回收/更新后，缓存句柄会失效）。
 
@@ -3375,6 +3430,11 @@ def main():
                 log("收到表情包（被标成图片），装死（不识别不回）")
                 return
             if mtype == "图片":
+                # 先清掉残留预览窗，否则「只认新出现的窗口」判据不成立（2026-12-20）
+                try:
+                    close_preview_windows()
+                except Exception:
+                    pass
                 _image_source = msg
                 # 引用图片事件常常只有 refermsg XML，没有 username/local_id；
                 # 先从同一会话回溯最近一条带本地 ID 的图片，避免把“元数据缺失”误判成“图片全白”。
@@ -4196,6 +4256,10 @@ def main():
                 except Exception:                # noqa: BLE001
                     wcls, wname = None, None
                 log("发送通道预热完成（UIA 可用，主窗类名=%r 名称=%r）" % (wcls, wname))
+                try:
+                    close_preview_windows()
+                except Exception:
+                    pass
                 # 认账号窗口要放在 UIA 起来之后：ensure_window 会热激活 gate 字节，
                 # 窗口树物化了才读得到会话行，才分得清哪个窗口是哪个号。
                 try:
