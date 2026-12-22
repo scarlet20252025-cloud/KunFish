@@ -458,7 +458,7 @@ class DeepSeekClient {
     };
   }
 
-  buildPayload({ system, turns = [], stream = false, maxTokens, safe = false }) {
+  buildPayload({ system, turns = [], stream = false, maxTokens, safe = false, disableThinking = false }) {
     const messages = [];
     if (system) messages.push({ role: 'system', content: system });
     for (const t of turns) {
@@ -498,6 +498,13 @@ class DeepSeekClient {
     // 惩罚项会逼模型避开常用词，是「乱说话」的元凶之一；跑飞重试时一律不带
     if (!safe && this.frequencyPenalty) payload.frequency_penalty = this.frequencyPenalty;
     if (!safe && this.presencePenalty) payload.presence_penalty = this.presencePenalty;
+    // 2026-12-22：deepseek-v4.1-flash-1214 默认先输出 reasoning_content。辅助小调用
+    // （搜索路由 160 token、发送前自检、连接测试 32 token）不关思考时预算全被思考吃光，
+    // 正文空着回来（实测 160/160 → 路由判 failed →「@鲲鲲 上网搜」都不搜）。只在调用方
+    // 明确要求且模型/端点支持时关闭，正常回复保持默认思考行为。
+    if (disableThinking && (/deepseek/i.test(String(this.model || '')) || /aliyuncs|token-plan/i.test(String(this.baseUrl || '')))) {
+      payload.enable_thinking = false;
+    }
     return payload;
   }
 
@@ -707,7 +714,7 @@ class DeepSeekClient {
   }
 
   /** 非流式，返回完整文本 */
-  async complete({ system, turns, maxTokens, signal }) {
+  async complete({ system, turns, maxTokens, signal, disableThinking = false }) {
     let lastErr = null;
     let budgetBump = 0; // 推理把 token 吃光导致空回复时，下一次把预算翻倍
     const startedAt = Date.now();
@@ -725,6 +732,7 @@ class DeepSeekClient {
           system, turns, stream: false,
           maxTokens: budgetBump || maxTokens,
           safe,
+          disableThinking,
         });
         const { res } = await this._open(payload, { stream: false, signal });
         if (res.statusCode !== 200) throw await this._errorFrom(res, { signal });
@@ -807,6 +815,7 @@ class DeepSeekClient {
         system: '你是连接测试助手。',
         turns: [{ role: 'user', content: '只回复两个字：咕噜' }],
         maxTokens: 32,
+        disableThinking: true,
       });
       return { ...base, ok: true, ms: Date.now() - started, sample: String(sample).slice(0, 60) };
     } catch (err) {

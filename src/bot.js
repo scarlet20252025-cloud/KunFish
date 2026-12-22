@@ -910,7 +910,7 @@ class Bot {
           const recent = this.store.messages(key, 8).filter((m) => m && m.text).slice(-4);
           const context = recent.map((m) => `${m.role === 'assistant' ? '鲲鲲' : (m.name || '群友')}: ${String(m.text).slice(0, 80)}`).join('\n');
           const speakers = [...new Set(this.store.messages(key, 30).filter((m) => m && m.role === 'user').map((m) => m.name).filter(Boolean))].slice(0, 12);
-          const judge = async ({ system, user }) => this.llm.complete({ system, turns: [{ role: 'user', content: user }] });
+          const judge = async ({ system, user }) => this.llm.complete({ system, turns: [{ role: 'user', content: user }], disableThinking: true });
           const jr = await addressJudgeLib.judgeAddressedness({ text: clean.text, context, speakers, judge, threshold: 0.7 });
           this.logger && this.logger.info(`[group] addressJudge → addressed_to=${jr.addressedTo} conf=${jr.confidence} speak=${jr.speak}`);
           if (jr.speak) { trigger.wake = true; trigger.reason = 'judge_addressed'; }
@@ -1009,25 +1009,64 @@ class Bot {
     const looksLikeFactQuestion = ASK_FACT_RE.test(clean.text || '')
       && !CHITCHAT_RE.test(String(clean.text || '').trim())
       && !OPINION_RE.test(clean.text || '');
+    // 2026-12-22：实测「@鲲鲲 上网搜」没搜——① 1214 未关思考时路由 160 token 全花在
+    // reasoning（content 空）→ route.failed；②「上网搜」不在旧关键词表。这里补两条直通：
+    // 明确叫她去搜 / 问本地词库没有的梗（张力词、缩写、称呼，或聊梗中抛来的短词）。
+    const cleanNow = String(clean.text || '').trim();
+    const EXPLICIT_SEARCH_RE = /(上网搜|去搜|搜一下|搜一搜|搜搜|搜索一下|帮我搜|给我搜|帮我查一下|帮我查查|查一下|查一查|查查|百度一下|谷歌一下|google一下|bing一下)/i;
+    const MEME_ASK_RE = /(是什么梗|啥梗|什么梗|哪个梗|这梗|这个梗|梗的出处|什么来历|什么出处|不懂.{0,2}梗|没听懂.{0,2}梗)/;
+    const ASK_WHAT_RE = /^(?:请问|问下)?\s*[\u4e00-\u9fa5A-Za-z0-9]{1,12}\s*(?:是什么意思|啥意思|是什么|是谁|是啥|啥东西)[？?]?$/;
+    const BARE_TERM_RE = /^[\u4e00-\u9fa5A-Za-z0-9]{2,8}$/;
+    const SMALL_TALK_RE = /^(在吗|在不在|你好|您好|嗨|hi|hello|哈喽|早安|午安|晚安|睡了|睡了吗|吃了吗|吃饭了吗|吃了|好的|好吧|好|行|可以|收到|谢谢|多谢|哈哈+|笑死|确实|对|对的|不是|啥|什么|怎么|为什么|谁|你们|我们|他们|这个|那个|今天|明天|昨天|现在|几点了|几点|干嘛|在干嘛|在干啥|干啥呢|在忙吗|累不累|困不困|牛|6|666|草|啊|哦|嗯|额|哦哦|嗯嗯|咋了|怎么了|有事|没事|知道了|明白|了解|懂了|ok)[？?！!。.…~～]*$/i;
+    const explicitSearch = EXPLICIT_SEARCH_RE.test(cleanNow);
+    let memeNeedSearch = false;
+    let localMemeHit = false;
+    if (webOn && cleanNow && !explicitSearch) {
+      const bareTerm = BARE_TERM_RE.test(cleanNow) && !SMALL_TALK_RE.test(cleanNow);
+      const askMeme = MEME_ASK_RE.test(cleanNow) || ASK_WHAT_RE.test(cleanNow);
+      const recentHasMeme = /梗/.test(this.recentHeard({ msg, key }, 4).join(' '));
+      if (askMeme || bareTerm) {
+        let localKnown = '';
+        // 先查本地记忆（梗百科/俗语）：短词「老吴」也要能命中前缀词条，查得到就不再联网。
+        try { localKnown = persona.memeContext(this.config, cleanNow, this.recentHeard({ msg, key }, 4).join(' ')); } catch { /* 忽略 */ }
+        localMemeHit = Boolean(localKnown);
+        // 本地没命中：明确问梗、或群里正在聊梗时联网补查；普通短词没命中不瞎搜，交给路由判断。
+        memeNeedSearch = !localKnown && (askMeme || (recentHasMeme && bareTerm));
+      }
+    }
     // 主判断交给模型（语义），关键词只在模型不可用时兜底。
     // 这样「小蓝鲸是什么梗」这种词库里没有的说法也会查，
     // 而「你觉得呢」「在吗」不会被误触发。
     let route = { need: false, query: '', site: '', failed: true };
-    if (webOn && clean.text) {
+    if (webOn && clean.text && !memeNeedSearch && !localMemeHit) {
       try {
         route = await searchRouter.route(this.llm, clean.text, {
           history: this.recentHeard({ msg, key }).filter((line) => line !== clean.text),
-          timeoutMs: Math.min(2000, Math.max(1, webRemaining())),
+          timeoutMs: Math.min(3000, Math.max(1, webRemaining())),
         });
       } catch { route = { need: false, query: '', site: '', failed: true }; }
     }
-    const keywordFallback = route.failed && (searchPattern.test(clean.text) || looksLikeFactQuestion);
-    const shouldSearch = webOn && clean.text && (route.need || keywordFallback);
+    const keywordFallback = !localMemeHit && route.failed && (searchPattern.test(clean.text) || looksLikeFactQuestion);
+    const shouldSearch = webOn && clean.text && (route.need || keywordFallback || explicitSearch || memeNeedSearch);
+    if (shouldSearch && this.logger) {
+      this.logger.info('联网触发：' + (explicitSearch ? 'explicit' : memeNeedSearch ? 'meme' : route.need ? 'route' : 'keyword'));
+    }
     if (shouldSearch) {
       try {
         const isWeather = /(天气|下雨|下雪|气温|多少度|冷不冷|热不热|台风|雾霾|空气)/.test(clean.text);
         // 模型给出的检索式已清洗；别再全局删除“吗/呢”等字符，可能属于专名。
         let q = String(route.need && route.query ? route.query : clean.text).trim().slice(0, 100);
+        if (explicitSearch && !(route.need && route.query)) {
+          let raw = cleanNow.replace(EXPLICIT_SEARCH_RE, '').replace(/^[，,。\s]+|[，,。？?！!~\s]+$/g, '').trim();
+          if (!raw || raw.length < 2) {
+            const heard = this.recentHeard({ msg, key }, 4).filter((x) => x && x !== cleanNow && !EXPLICIT_SEARCH_RE.test(x));
+            raw = heard[heard.length - 1] || cleanNow;
+          }
+          q = raw.slice(0, 100);
+        } else if (memeNeedSearch) {
+          const mq = searchRouter.memeQuery(cleanNow);
+          q = (mq ? mq + ' 是什么梗' : cleanNow + ' 是什么梗').slice(0, 100);
+        }
         const site = /(b站|哔哩哔哩|bilibili)/i.test(clean.text) ? 'bilibili'
           : /(微博|weibo)/i.test(clean.text) ? 'weibo'
           : /(今日头条|头条)/.test(clean.text) ? 'toutiao' : route.site;
@@ -1802,7 +1841,7 @@ class Bot {
       recentText: (decision.heardList || []).slice(-3).join('\n'),
     };
     const judge = async ({ system, user }) => this.llm.complete({
-      system, turns: [{ role: 'user', content: user }],
+      system, turns: [{ role: 'user', content: user }], disableThinking: true,
     });
     const v = await personaVerifier.verifyReply({ reply: text, ctx, judge, alwaysJudge: false });
     if (v.ok) return { rewritten: false, text };

@@ -71,7 +71,8 @@ function memeContext(config, text, recentContext = '', options = {}) {
   if (/(?:0721|07[/-]21|七月二十一)/i.test(current) && /(千恋万花|柚子社|朝武芳乃|芳乃|Ciallo)/i.test(context + current)) aliasTerms.push('千恋万花07/21');
   const hits = all.filter((item) => {
     const term = item.split('｜')[0];
-    const direct = term && (term.length >= 4 ? current.includes(term) : term === '67' && isStandaloneNumberMeme(current, '67'));
+    // 短词条（2~3 字，如「叮咚鸡」）精确等于整句时也要命中：旧条件只看 term.length >= 4。
+    const direct = term && (term.length >= 4 ? current.includes(term) : (term === '67' && isStandaloneNumberMeme(current, '67')) || (term.length >= 2 && term === current));
     const alias = aliasTerms.includes(term) || term === '千恋万花07/21' && /(?:0721|07[/-]21|七月二十一)/i.test(current) && /(千恋万花|柚子社|朝武芳乃|芳乃|Ciallo)/i.test(context + current);
     if (!direct && !alias) return false;
     // A common variant asks 「原神牛不牛比」 instead of quoting the canonical entry.
@@ -92,7 +93,44 @@ function memeContext(config, text, recentContext = '', options = {}) {
   const lines = [];
   if (slang) lines.push(...slang.split('；').slice(0, 3).map((x) => '常用梗词条：' + x));
   if (hits.length) lines.push(...hits.map((x) => '梗百科词条：' + x));
+  else {
+    const loose = selectMemewikiLoose(config, current);
+    if (loose.length) lines.push(...loose.map((x) => '可能相关词条（仅候选，对不上语境就忽略）：' + x));
+  }
   return lines.join('；');
+}
+
+/**
+ * 短片语（2~12 字）且精确词条没命中时，按前缀/包含在梗百科里找 1~2 条候选（记忆检索）。
+ * 2026-12-22：「老吴」→ 老吴头像 / 老吴撼地掌；旧逻辑要求词条 ≥4 字且整词出现在句里，
+ * 群里只丢一个称呼时永远命不中，只能回「这梗我没跟上」。
+ */
+function selectMemewikiLoose(config, text) {
+  const all = loadMemewiki(config);
+  if (!all.length) return [];
+  let t = String(text || '').trim().replace(/^(@\S+\s*)+/, '').replace(/^(鲲鲲|小鲲鲲|大肥鱼)\s*/, '');
+  t = t.replace(/(是什么梗|啥梗|什么梗|哪个梗|是什么意思|啥意思|什么来历|什么出处|是啥|出处|是什么|是谁|什么意思)[？?！!。.~～\s]*$/g, '').replace(/[？?！!。.…~～\s]/g, '').trim();
+  if (t.length < 2 || t.length > 12) return [];
+  if (/^(在吗|你好|好的|可以|什么|怎么|为什么|这个|那个|今天|明天|昨天|现在|哈哈|确实|不是|没有|知道|不懂|梗|什么意思)$/.test(t)) return [];
+  const scored = [];
+  for (const item of all) {
+    const term = String(item.split('｜')[0] || '').trim();
+    if (!term || term.length < 2) continue;
+    if (term === t) { scored.push({ item, starts: 0, len: 0 }); continue; }
+    if (!term.startsWith(t) && !(t.length >= 3 && term.includes(t))) continue;
+    scored.push({ item, starts: term.startsWith(t) ? 1 : 2, len: term.length });
+  }
+  scored.sort((a, b) => a.starts - b.starts || a.len - b.len);
+  const seen = new Set();
+  const out = [];
+  for (const s of scored) {
+    const key = s.item.split('｜')[0];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s.item);
+    if (out.length >= 2) break;
+  }
+  return out;
 }
 
 function loadMemewiki(config) {

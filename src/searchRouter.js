@@ -22,6 +22,7 @@ const SYSTEM = `你是一个检索路由器。判断用户这句话是否需要�
 - 价格、报价、参数、发布时间、销量
 - 天气、气温、限行
 - 某个你可能记不准的具体事实（新出的产品/型号、某个人的近况、某个作品的最新进度）
+- 群里抛来你不认识的黑话、梗、缩写、代号、称呼或人名（尤其正在聊梗，或对方让你上网搜/问你懂不懂）
 - 明显是「我刚看到的，你查查」这类指向外部事实的话
 - 用户明确让你查、搜、看看
 
@@ -88,6 +89,9 @@ async function route(llm, text, opts = {}) {
         system: SYSTEM,
         turns: [{ role: 'user', content: `最近的对话：\n${history}\n\n这句话：${said}` }],
         maxTokens: 160,
+        // 路由只输出一行 JSON：1214 不关思考时 160 token 全花在 reasoning 上，正文为空，
+        // 路由判 failed，只能退回关键词表（2026-12-22「上网搜」没触发即此）。
+        disableThinking: true,
         signal: controller.signal,
       })),
       new Promise((_, reject) => {
@@ -107,4 +111,19 @@ async function route(llm, text, opts = {}) {
   }
 }
 
-module.exports = { route, parseRoute, SYSTEM };
+/**
+ * 从「XX 是什么梗 / XX 啥意思 / XX 是谁」里剥出要查的 XX，用于本地梗库没命中时联网补查。
+ * 剥不出来（只是「这个是什么梗」）返回空串，调用方再用原句兜底。
+ */
+function memeQuery(text) {
+  let x = String(text || '').trim()
+    .replace(/^(@\S+\s*)+/, '')
+    .replace(/^(请问|问下|问一下|帮我查一下|帮我查查|查一下|查查|告诉我)\s*/, '')
+    .replace(/(是什么梗|啥梗|什么梗|哪个梗|是什么意思|啥意思|什么来历|什么出处|是啥|出处|是什么|是谁|什么意思)[？?！!。.~～\s]*$/g, '')
+    .replace(/[「」“”"'『』]/g, '')
+    .trim();
+  if (!x || x.length < 2 || /^(这个|那个|这|那|它|这梗|那梗)/.test(x)) return '';
+  return x.slice(0, 24);
+}
+
+module.exports = { route, parseRoute, SYSTEM, memeQuery };
